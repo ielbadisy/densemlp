@@ -10,20 +10,28 @@
 #'   `loss = "brier"`), `"class"`
 #'   (classification only: predicted factor label), `"prob"`
 #'   (classification only: a matrix of class probabilities), or
-#'   `"survival"` (survival with `loss = "brier"` only: the full
-#'   `n_bins`-column survival-probability matrix).
+#'   `"survival"` (survival only: a matrix of survival probabilities, one row
+#'   per subject and one column per time). For `loss = "cox"` the curve is
+#'   \eqn{S(t \mid x) = \exp\{-H_0(t) e^{\eta(x)}\}}, with the Breslow
+#'   estimate of \eqn{H_0} stored at fit time from the training risk scores.
+#'   For `loss = "brier"` it is the discrete-time step curve on the `n_bins`
+#'   grid. Ensembles average the members' curves.
 #' @param offset Offset for `newdata`, in the same form as in [densemlp()].
 #'   `NULL` (default) uses zero. Supply it whenever the model was fitted
 #'   with an offset.
 #' @param groups Grouping factor(s) for `newdata`, in the same form as in
 #'   [densemlp()]. Levels not seen in training, and every row when `groups`
 #'   is `NULL`, get a zero intercept (a population-level prediction).
+#' @param times For `type = "survival"`: times at which to evaluate the curve.
+#'   `NULL` (default) uses the distinct training event times for `loss =
+#'   "cox"` and the `n_bins` grid for `loss = "brier"`. Required for a Brier
+#'   ensemble, whose members may use different grids.
 #' @param ... Unused.
 #' @return A numeric vector (`"response"`), a factor (`"class"`), or a
 #'   matrix (`"prob"` or `"survival"`).
 #' @export
 predict.densemlp <- function(object, newdata, type = c("response", "class", "prob", "survival"),
-                             offset = NULL, groups = NULL, ...) {
+                             offset = NULL, groups = NULL, times = NULL, ...) {
   type <- match.arg(type)
   if (identical(type, "survival") && object$task_code != 3L) {
     stop("`type = \"survival\"` is only defined for `task = \"survival\"`.", call. = FALSE)
@@ -35,8 +43,16 @@ predict.densemlp <- function(object, newdata, type = c("response", "class", "pro
       return(Reduce(`+`, predictions) / length(predictions))
     }
     if (object$task_code == 3L) {
-      if (type != "response") {
-        stop("`type = \"survival\"` is not supported for ensembles (members may use different time grids); use \"response\" for the averaged risk score.", call. = FALSE)
+      if (type == "survival") {
+        if (is.null(times)) {
+          if (!identical(object$loss, "cox")) {
+            stop("A Brier-loss ensemble needs `times` (members may use different grids).", call. = FALSE)
+          }
+          times <- sort(unique(unlist(lapply(object$members, function(m) m$baseline$time))))
+        }
+        curves <- lapply(object$members, stats::predict, newdata = newdata, offset = offset, groups = groups,
+                         type = "survival", times = times)
+        return(Reduce(`+`, curves) / length(curves))
       }
       predictions <- lapply(object$members, stats::predict, newdata = newdata, offset = offset, groups = groups, type = "response")
       return(Reduce(`+`, predictions) / length(predictions))
@@ -118,7 +134,13 @@ predict.densemlp <- function(object, newdata, type = c("response", "class", "pro
 
   if (object$task_code == 3L) {
     if (identical(object$loss, "cox")) {
-      if (type != "response") stop("`type` must be \"response\" for a Cox-loss survival model.", call. = FALSE)
+      if (type == "survival") {
+        if (is.null(times)) times <- object$baseline$time
+        surv <- densemlp_cox_survival(object$baseline, as.numeric(raw[, 1]), times)
+        colnames(surv) <- sprintf("t=%.4g", times)
+        return(surv)
+      }
+      if (type != "response") stop("`type` must be \"response\" or \"survival\" for a Cox-loss survival model.", call. = FALSE)
       return(as.numeric(raw[, 1]))
     }
     # Brier-loss discrete-time head: `raw` holds per-bin hazard logits;
@@ -127,7 +149,12 @@ predict.densemlp <- function(object, newdata, type = c("response", "class", "pro
     hazard <- 1 / (1 + exp(-raw))
     surv <- t(apply(1 - hazard, 1, cumprod))
     colnames(surv) <- sprintf("t=%.4g", object$survival_breaks)
-    if (type == "survival") return(surv)
+    if (type == "survival") {
+      if (is.null(times)) return(surv)
+      surv <- cbind(1, surv)[, findInterval(times, object$survival_breaks) + 1L, drop = FALSE]
+      colnames(surv) <- sprintf("t=%.4g", times)
+      return(surv)
+    }
     if (type != "response") stop("`type` must be \"response\" or \"survival\" for a Brier-loss survival model.", call. = FALSE)
     # Risk score: minus the restricted mean survival time up to the last
     # grid time, i.e. the area under the predicted step curve. Using only the

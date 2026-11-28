@@ -594,5 +594,9 @@ densemlp <- function(x = NULL, y = NULL,
     seed = as.integer(seed)
   )
   class(out) <- "densemlp"
+  if (task_code == 3L && identical(loss, "cox")) {
+    lp <- stats::predict(out, x, offset = offset, groups = groups)
+    out$baseline <- densemlp_breslow(time_event[, 1], time_event[, 2], lp, weights)
+  }
   out
 }

@@ -118,3 +118,23 @@ groupeffects.densemlp <- function(object, ...) {
   })
   stats::setNames(out, names(object$group_weights))
 }
+
+# Breslow cumulative baseline hazard at the distinct event times, for risk scores lp
+# (weighted, Breslow ties). Scores are centred at max(lp) so exp() cannot overflow;
+# densemlp_cox_survival() undoes the centring.
+densemlp_breslow <- function(time, event, lp, weights = NULL) {
+  w <- if (is.null(weights)) rep(1, length(time)) else weights
+  center <- max(lp)
+  o <- order(time)
+  atrisk <- rev(cumsum(rev((w * exp(lp - center))[o])))
+  ev <- event == 1
+  tt <- sort(unique(time[ev]))
+  d <- unname(rowsum(w[ev], match(time[ev], tt))[, 1])
+  list(time = tt, cumhaz = cumsum(d / atrisk[findInterval(tt, time[o], left.open = TRUE) + 1L]),
+       center = center)
+}
+
+densemlp_cox_survival <- function(baseline, lp, times) {
+  H <- c(0, baseline$cumhaz)[findInterval(times, baseline$time) + 1L]
+  exp(-outer(exp(lp - baseline$center), H))
+}
