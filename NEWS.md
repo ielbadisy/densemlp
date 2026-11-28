@@ -1,3 +1,8 @@
+# densemlp 0.9.5
+
+* Cox-loss survival fits now store a Breslow baseline cumulative hazard (weighted, Breslow ties), computed from the training risk scores. `predict(type = "survival")` then returns survival curves S(t | x) = exp(-H0(t) exp(eta(x))) for `loss = "cox"`, which previously returned only the risk score. The baseline matches `survival::basehaz()` to 1e-10.
+* New `times` argument in `predict()` evaluates survival curves at chosen times, for both losses (step curve for `loss = "brier"`). Ensembles now return survival curves as the average of their members' curves (a Brier ensemble needs `times`).
+
 # densemlp 0.9.4
 
 * `densemlp()` now caps the threads of a multithreaded BLAS (MKL, OpenBLAS) at `ncores` during the fit and restores the previous setting on exit. With the default `ncores = 1` a threaded MKL no longer slows small fits by orders of magnitude.

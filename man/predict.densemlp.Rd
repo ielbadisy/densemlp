@@ -10,6 +10,7 @@
   type = c("response", "class", "prob", "survival"),
   offset = NULL,
   groups = NULL,
+  times = NULL,
   ...
 )
 }
@@ -26,8 +27,12 @@ the last grid time (area under the predicted survival curve) for
 \code{loss = "brier"}), \code{"class"}
 (classification only: predicted factor label), \code{"prob"}
 (classification only: a matrix of class probabilities), or
-\code{"survival"} (survival with \code{loss = "brier"} only: the full
-\code{n_bins}-column survival-probability matrix).}
+\code{"survival"} (survival only: a matrix of survival probabilities, one row
+per subject and one column per time). For \code{loss = "cox"} the curve is
+\eqn{S(t \mid x) = \exp\{-H_0(t) e^{\eta(x)}\}}, with the Breslow
+estimate of \eqn{H_0} stored at fit time from the training risk scores.
+For \code{loss = "brier"} it is the discrete-time step curve on the \code{n_bins}
+grid. Ensembles average the members' curves.}
 
 \item{offset}{Offset for \code{newdata}, in the same form as in \code{\link[=densemlp]{densemlp()}}.
 \code{NULL} (default) uses zero. Supply it whenever the model was fitted
@@ -36,6 +41,10 @@ with an offset.}
 \item{groups}{Grouping factor(s) for \code{newdata}, in the same form as in
 \code{\link[=densemlp]{densemlp()}}. Levels not seen in training, and every row when \code{groups}
 is \code{NULL}, get a zero intercept (a population-level prediction).}
+
+\item{times}{For \code{type = "survival"}: times at which to evaluate the curve.
+\code{NULL} (default) uses the distinct training event times for \code{loss = "cox"} and the \code{n_bins} grid for \code{loss = "brier"}. Required for a Brier
+ensemble, whose members may use different grids.}
 
 \item{...}{Unused.}
 }
