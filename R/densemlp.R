@@ -414,8 +414,9 @@ densemlp <- function(x = NULL, y = NULL,
         if (!is.null(outcome_levels)) {
           sampled_levels <- unique(as.character(y[index]))
           missing_levels <- setdiff(outcome_levels, sampled_levels)
-          for (j in seq_along(missing_levels)) {
-            index[j] <- train_rows[match(missing_levels[j], as.character(y[train_rows]))]
+          if (length(missing_levels)) {
+            replace_at <- which(duplicated(as.character(y[index])))[seq_along(missing_levels)]
+            index[replace_at] <- train_rows[match(missing_levels, as.character(y[train_rows]))]
           }
         }
       } else {

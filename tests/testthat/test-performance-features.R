@@ -18,3 +18,11 @@ test_that("shared ensembles preserve predictions through serialization", {
   expect_equal(predict(unserialize(serialize(fit, NULL)), x, type = "prob"), p)
   expect_true(any(abs(abs(fit$shared_modulation) - 1) > 1e-6))
 })
+
+test_that("the blend follows DenseMLP binary prediction conventions", {
+  d <- iris[1:100, ]
+  m <- densemlp_blend(d[1:4], droplevels(d$Species))
+  p <- predict(m, d[1:5, 1:4], type = "prob")
+  expect_equal(predict(m, d[1:5, 1:4]), unname(p[, 2L]))
+  expect_equal(unname(rowSums(p)), rep(1, 5))
+})

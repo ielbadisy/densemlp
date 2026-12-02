@@ -14,7 +14,9 @@ score <- function(d, target, task, seed, config, drop = character()) {
   })))
   slice <- function(i) if (task == "survival") y[i, , drop = FALSE] else y[i]
   train <- setdiff(seq_len(nrow(x)), test)
-  fit_time <- system.time(fit <- do.call(densemlp, c(list(x = x[train, , drop = FALSE],
+  estimator <- if (identical(config, list(blend = TRUE))) densemlp_blend else densemlp
+  if (identical(config, list(blend = TRUE))) config <- list()
+  fit_time <- system.time(fit <- do.call(estimator, c(list(x = x[train, , drop = FALSE],
     y = slice(train), task = task, seed = seed), config)))[["elapsed"]]
   xx <- x[test, , drop = FALSE]
   p <- predict(fit, xx, type = if (task == "binary") "prob" else "response")
@@ -22,7 +24,7 @@ score <- function(d, target, task, seed, config, drop = character()) {
   loss <- switch(task, regression = sqrt(mean((p - slice(test))^2)),
     binary = -mean(log(pmax(1e-15, p[cbind(seq_along(test), match(as.character(y[test]), colnames(p)))]))),
     survival = 1 - survival::concordance(slice(test) ~ as.numeric(p), reverse = TRUE)$concordance)
-  c(loss = loss, fit_seconds = fit_time, predict_seconds = latency)
+  c(loss = loss, fit_seconds = fit_time, predict_seconds = latency, model_bytes = length(serialize(fit, NULL)))
 }
 datasets <- list(
   pima2 = list(d = biobench::pima2, target = "diabetes", task = "binary"),
@@ -34,15 +36,14 @@ library(densemlp, lib.loc = args[1])
 configs <- if (args[2] == "control") {
   list(current_default = list(), current_ensemble = list(ensemble = 4L))
 } else {
-  list(candidate = list(shared_members = 4L, lr = 0.003, epochs = 160L,
-                        patience = 20L, ema_decay = 0.98, lr_schedule = "cosine"))
+  list(candidate = list(blend = TRUE))
 }
 datasets <- c(datasets, list(
-glow500 = list(d = biobench::glow500, target = "fracture", task = "binary",
-drop = c("sub_id", "site_id", "phy_id")),
-anorexia = list(d = biobench::anorexia, target = "Postwt", task = "regression"),
-larynx = list(d = biobench::larynx, target = c("time", "delta"), task = "survival")))
-seeds <- c(35101L, 77137L, 99131L, 103211L, 124109L)
+  glow500 = list(d = biobench::glow500, target = "fracture", task = "binary",
+                 drop = c("sub_id", "site_id", "phy_id")),
+  anorexia = list(d = biobench::anorexia, target = "Postwt", task = "regression"),
+  veteran = list(d = biobench::veteran, target = c("time", "status"), task = "survival")))
+seeds <- c(179209L, 197221L, 221227L, 251251L, 283303L)
 for (name in names(datasets)) {
   for (seed in seeds) {
     for (config in names(configs)) {
