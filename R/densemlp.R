@@ -116,6 +116,13 @@
 #'   deviations, so integer weights behave like repeated rows (up to the
 #'   `n - 1` denominator of the standard deviations). Rows with
 #'   weight `0` do not contribute. `NULL` (default) fits unweighted.
+#' @param numeric_bins Number of quantile intervals for piecewise-linear
+#'   numeric encoding. Zero uses standardized numeric features.
+#' @param missing_indicators Add an indicator for each numeric column
+#'   with missing values in the training rows.
+#' @param shared_members Number of members with a shared hidden network,
+#'   separate output layers and learned member-specific input modulation.
+#'   Values above one require a hidden layer and `ensemble = 1`.
 #' @param weight_decay Non-negative L2 penalty (weight decay) \eqn{\lambda} on
 #'   the weight matrices: the network minimizes
 #'   \eqn{L(\theta) + (\lambda / 2) \sum_l \|W_l\|_F^2}, so each weight
@@ -221,7 +228,7 @@ densemlp <- function(x = NULL, y = NULL,
                      seed = 1L, verbose = FALSE, ncores = 1L,
                      formula = NULL, data = NULL,
                      offset = NULL, groups = NULL, group_penalty = 0,
-                     weights = NULL, weight_decay = 0) {
+                     weights = NULL, weight_decay = 0, numeric_bins = 0L, missing_indicators = FALSE, shared_members = 1L) {
   task <- match.arg(task)
   loss <- match.arg(loss)
   nb <- RhpcBLASctl::blas_get_num_procs()
@@ -294,14 +301,22 @@ densemlp <- function(x = NULL, y = NULL,
   if (length(lr) != 1L || !is.finite(lr) || lr <= 0) {
     stop("`lr` must be a positive number.", call. = FALSE)
   }
+  if (!is.numeric(numeric_bins) || length(numeric_bins) != 1L ||
+      !is.finite(numeric_bins) || numeric_bins < 0 || numeric_bins > .Machine$integer.max ||
+      numeric_bins != floor(numeric_bins)) {
+    stop("numeric_bins must be a non-negative integer.", call. = FALSE)
+  }
+  if (!is.logical(missing_indicators) || length(missing_indicators) != 1L || is.na(missing_indicators)) {
+    stop("missing_indicators must be TRUE or FALSE.", call. = FALSE)
+  }
   valid_rows <- integer()
-  if (length(validation) > 1L) {
+  if (length(validation) > 1L || isTRUE(attr(validation, "densemlp_internal"))) {
     if (any(!is.finite(validation)) || any(validation != as.integer(validation)) ||
         any(validation < 1) || any(validation > NROW(y)) || anyDuplicated(validation)) {
       stop("Row-index `validation` must be distinct row numbers of the training data.", call. = FALSE)
     }
     if (length(validation) >= NROW(y)) stop("Row-index `validation` leaves no training rows.", call. = FALSE)
-    if (ensemble > 1L) stop("Row-index `validation` cannot be combined with `ensemble > 1`.", call. = FALSE)
+    if (ensemble > 1L) stop("Row-index validation cannot be combined with ensemble > 1.", call. = FALSE)
     valid_rows <- as.integer(validation)
     validation <- length(valid_rows) / NROW(y)
   } else if (length(validation) != 1L || !is.finite(validation) || validation < 0 || validation >= 1) {
@@ -364,29 +379,50 @@ densemlp <- function(x = NULL, y = NULL,
     weights <- as.numeric(weights) / mean(weights)
   }
 
+  if (!is.numeric(shared_members) || length(shared_members) != 1L ||
+      !is.finite(shared_members) || shared_members < 1L ||
+      shared_members > .Machine$integer.max || shared_members != floor(shared_members)) {
+    stop("shared_members must be a positive integer.", call. = FALSE)
+  }
+  if (shared_members > 1L && (ensemble > 1L || !length(hidden_units))) {
+    stop("Shared members require a hidden layer and ensemble = 1.", call. = FALSE)
+  }
+  rows <- seq_len(NROW(y))
+  if (!length(valid_rows) && validation > 0 && length(rows) > 1L) {
+    set.seed(as.integer(seed))
+    valid_rows <- densemlp_validation_rows(length(rows), validation)
+  }
+  train_rows <- setdiff(rows, valid_rows)
+  train_weights <- if (is.null(weights)) NULL else weights[train_rows]
+  if (!is.null(train_weights)) {
+    if (!any(train_weights > 0)) stop("Training rows must have positive total weight.", call. = FALSE)
+    train_weights <- train_weights / mean(train_weights)
+  }
+
   if (ensemble > 1L) {
     x_members <- as.data.frame(x, stringsAsFactors = FALSE)
     x_members[] <- lapply(x_members, function(column) {
       if (is.character(column)) factor(column) else column
     })
-    outcome_levels <- if (task %in% c("regression", "survival", "count") || is.numeric(y)) NULL else unique(as.character(y))
+    outcome_levels <- if (task %in% c("regression", "survival", "count") || is.numeric(y)) NULL else unique(as.character(y[train_rows]))
     member_index <- vector("list", ensemble)
     for (member in seq_len(ensemble)) {
       member_seed <- as.integer(seed) + member - 1L
       if (isTRUE(ensemble_bootstrap)) {
         set.seed(member_seed)
-        index <- sample.int(NROW(x_members), NROW(x_members), replace = TRUE)
+        index <- train_rows[sample.int(length(train_rows), length(train_rows), replace = TRUE)]
         if (!is.null(outcome_levels)) {
           sampled_levels <- unique(as.character(y[index]))
           missing_levels <- setdiff(outcome_levels, sampled_levels)
-          for (j in seq_along(missing_levels)) {
-            index[j] <- which(as.character(y) == missing_levels[j])[1L]
+          if (length(missing_levels)) {
+            replace_at <- which(duplicated(as.character(y[index])))[seq_along(missing_levels)]
+            index[replace_at] <- train_rows[match(missing_levels, as.character(y[train_rows]))]
           }
         }
       } else {
-        index <- seq_len(NROW(x_members))
+        index <- train_rows
       }
-      member_index[[member]] <- index
+      member_index[[member]] <- c(index, valid_rows)
     }
     fit_member <- function(member) {
       index <- member_index[[member]]
@@ -396,10 +432,14 @@ densemlp <- function(x = NULL, y = NULL,
         groups = if (is.null(groups)) NULL else lapply(groups, `[`, index),
         group_penalty = group_penalty,
         weights = if (is.null(weights)) NULL else weights[index],
-        weight_decay = weight_decay,
+        weight_decay = weight_decay, numeric_bins = numeric_bins,
+        missing_indicators = missing_indicators,
         loss = loss, n_bins = n_bins,
         hidden_units = hidden_units, epochs = epochs, batch_size = batch_size,
-        lr = lr, validation = validation, early_stopping = early_stopping,
+        lr = lr, validation = if (length(valid_rows)) {
+          structure(length(train_rows) + seq_along(valid_rows), densemlp_internal = TRUE)
+        } else 0,
+        early_stopping = early_stopping,
         patience = patience, min_delta = min_delta, min_epochs = min_epochs,
         residual = residual, gated = gated, dropout = dropout,
         batch_norm = batch_norm, input_projection = input_projection,
@@ -430,7 +470,8 @@ densemlp <- function(x = NULL, y = NULL,
     return(out)
   }
 
-  blueprint <- densemlp_train_blueprint(x, weights)
+  blueprint <- densemlp_train_blueprint(as.data.frame(x)[train_rows, , drop = FALSE], train_weights,
+                                        numeric_bins, missing_indicators)
   xmat <- densemlp_apply_blueprint(blueprint, x)
 
   task_code <- switch(task, regression = 0L, binary = 1L, multiclass = 2L, survival = 3L, count = 4L)
@@ -442,10 +483,10 @@ densemlp <- function(x = NULL, y = NULL,
   if (task_code == 0L) {
     y_num <- as.numeric(y)
     if (is.null(weights)) {
-      y_center <- mean(y_num)
-      y_scale <- stats::sd(y_num)
+      y_center <- mean(y_num[train_rows])
+      y_scale <- stats::sd(y_num[train_rows])
     } else {
-      moments <- densemlp_weighted_moments(y_num, weights)
+      moments <- densemlp_weighted_moments(y_num[train_rows], train_weights)
       y_center <- moments$center
       y_scale <- moments$scale
     }
@@ -491,9 +532,10 @@ densemlp <- function(x = NULL, y = NULL,
       output_dim <- 1L
     } else {
       survival_loss_code <- 1L
-      breaks <- densemlp_time_grid(time_event[, 1], as.integer(n_bins), weights)
+      breaks <- densemlp_time_grid(time_event[train_rows, 1], as.integer(n_bins), train_weights)
       output_dim <- length(breaks)
-      km <- densemlp_censoring_km(time_event[, 1], time_event[, 2], breaks, weights)
+      km <- densemlp_censoring_km(time_event[train_rows, 1], time_event[train_rows, 2],
+                                breaks, train_weights, query_time = time_event[, 1])
       ghat_grid <- km$grid
       ymat <- cbind(time_event, ghat_at_time = km$at_time)
     }
@@ -517,7 +559,7 @@ densemlp <- function(x = NULL, y = NULL,
       X = xmat, Y = ymat, hidden_units = as.integer(hidden_units), task = task_code,
       output_dim = as.integer(output_dim),
       epochs = as.integer(epochs), batch_size = as.integer(batch_size), lr = lr,
-      validation = validation, early_stopping = isTRUE(early_stopping),
+      validation = 0, early_stopping = isTRUE(early_stopping),
       patience = as.integer(patience), min_delta = min_delta, min_epochs = as.integer(min_epochs),
       residual = isTRUE(residual), gated = isTRUE(gated), dropout = as.numeric(dropout),
       interaction = isTRUE(interaction), batch_norm = isTRUE(batch_norm),
@@ -530,7 +572,7 @@ densemlp <- function(x = NULL, y = NULL,
       group_penalty = rep_len(as.numeric(group_penalty), length(groups)),
       valid_rows = valid_rows,
       case_weights = if (is.null(weights)) numeric() else weights,
-      weight_decay = as.numeric(weight_decay)
+      weight_decay = as.numeric(weight_decay), shared_members = as.integer(shared_members)
     ),
     warning = function(w) {
       if (grepl("RNG seed has to be set at the R level", conditionMessage(w))) {
@@ -545,6 +587,9 @@ densemlp <- function(x = NULL, y = NULL,
     blueprint = blueprint,
     weights = fit$weights,
     biases = fit$biases,
+    shared_heads = fit$shared_heads,
+    shared_biases = fit$shared_biases,
+    shared_modulation = fit$shared_modulation,
     gamma = fit$gamma,
     beta = fit$beta,
     running_mean = fit$running_mean,

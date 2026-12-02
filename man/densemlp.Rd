@@ -39,7 +39,10 @@ densemlp(
   groups = NULL,
   group_penalty = 0,
   weights = NULL,
-  weight_decay = 0
+  weight_decay = 0,
+  numeric_bins = 0L,
+  missing_indicators = FALSE,
+  shared_members = 1L
 )
 
 \method{print}{densemlp}(x, ...)
@@ -201,6 +204,16 @@ standardized, so one value applies on a common scale. For regression the
 data term is half the mean squared error of the standardized outcome.
 The reported training and validation losses exclude the penalty. \code{0}
 (default) fits unpenalized.}
+
+\item{numeric_bins}{Number of quantile intervals for piecewise-linear
+numeric encoding. Zero uses standardized numeric features.}
+
+\item{missing_indicators}{Add an indicator for each numeric column
+with missing values in the training rows.}
+
+\item{shared_members}{Number of members with a shared hidden network,
+separate output layers and learned member-specific input modulation.
+Values above one require a hidden layer and \code{ensemble = 1}.}
 
 \item{...}{Unused.}
 }

@@ -25,3 +25,6 @@ export(tune_densemlp)
 export(tunedensemlp)
 importFrom(Rcpp,sourceCpp)
 useDynLib(densemlp, .registration = TRUE)
+
+export(densemlp_blend)
+S3method(predict,densemlp_blend)
