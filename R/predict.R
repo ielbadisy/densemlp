@@ -111,8 +111,8 @@ predict.densemlp <- function(object, newdata, type = c("response", "class", "pro
   group_codes <- densemlp_group_codes(object, groups, n_new)
   batch_norm <- if (is.null(object$batch_norm)) TRUE else isTRUE(object$batch_norm)
   input_projection <- if (is.null(object$input_projection)) 0L else as.integer(object$input_projection)
-  raw <- densemlp_predict_cpp(
-    xmat, object$weights, object$biases,
+  predict_raw <- function(x, weights, biases) densemlp_predict_cpp(
+    x, weights, biases,
     object$gamma, object$beta, object$running_mean, object$running_var,
     residual_weights, residual_biases,
     gate_weights, gate_biases, interaction_weights, interaction_biases,
@@ -121,6 +121,22 @@ predict.densemlp <- function(object, newdata, type = c("response", "class", "pro
     isTRUE(object$interaction), batch_norm, input_projection,
     offset_mat, group_weights, group_codes
   )
+
+  if (is.null(object$shared_heads)) {
+    raw <- predict_raw(xmat, object$weights, object$biases)
+  } else {
+    weights <- object$weights
+    biases <- object$biases
+    last <- length(weights)
+    members <- ncol(object$shared_modulation)
+    for (m in seq_len(members)) {
+      weights[[last]] <- matrix(object$shared_heads[, , m], nrow = nrow(weights[[last]]))
+      biases[[last]] <- object$shared_biases[, m]
+      member <- predict_raw(sweep(xmat, 2L, object$shared_modulation[, m], "*"), weights, biases)
+      raw <- if (m == 1L) member else raw + member
+    }
+    raw <- raw / members
+  }
 
   if (object$task_code == 0L) {
     if (type != "response") stop("`type` must be \"response\" for regression.", call. = FALSE)

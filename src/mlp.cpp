@@ -507,13 +507,9 @@ static double task_loss(const mat &yhat, const mat &Y, int task,
   return -arma::accu(Y % arma::log(clipped)) / n;
 }
 
-static double eval_loss(const MLPParams &p, const mat &X, const mat &Y, int task,
-                        bool residual, bool gated, bool interaction, bool batch_norm,
-                        bool use_proj, int survival_loss,
-                        const vec &breaks, const vec &ghat_grid, const OutputTerms &terms,
-                        const vec &w = vec()) {
-  mat yhat = forward_eval(p, X, task, residual, gated, interaction, batch_norm, use_proj,
-                          terms);
+static double eval_prediction_loss(const mat &yhat, const mat &Y, int task,
+                                   int survival_loss, const vec &breaks,
+                                   const vec &ghat_grid, const vec &w) {
   double denom = w.is_empty() ? 0.0 : arma::accu(w);
   if (task == 3) {
     if (survival_loss == 1) {
@@ -604,7 +600,7 @@ static void backward_and_update(MLPParams &p, AdamState &s, const ForwardCache &
                                  const vec &breaks, const vec &ghat_grid,
                                  const OutputTerms &terms, const vec &group_penalty,
                                  const vec &wb, double weight_decay = 0.0,
-                                 std::vector<mat> *grad_capture = nullptr) {
+                                 std::vector<mat> *grad_capture = nullptr, int head_step = 0, mat *input_gradient = nullptr) {
   size_t n_hidden = p.gamma.size();
   double nb = (double)c.A[0].n_rows;
 
@@ -646,8 +642,10 @@ static void backward_and_update(MLPParams &p, AdamState &s, const ForwardCache &
     mat dA_prev = dZ * p.W[l].t();
     if (weight_decay > 0.0) dW += weight_decay * p.W[l];
     if (grad_capture) (*grad_capture)[l] = dW;
-    adam_step(p.W[l], s.mW[l], s.vW[l], dW, lr, bc1, bc2);
-    adam_step(p.B[l], s.mB[l], s.vB[l], dB, lr, bc1, bc2);
+    double head_bc1 = head_step > 0 ? 1.0 - std::pow(0.9, head_step) : bc1;
+    double head_bc2 = head_step > 0 ? 1.0 - std::pow(0.999, head_step) : bc2;
+    adam_step(p.W[l], s.mW[l], s.vW[l], dW, lr, head_bc1, head_bc2);
+    adam_step(p.B[l], s.mB[l], s.vB[l], dB, lr, head_bc1, head_bc2);
     dZ = dA_prev; // becomes dA for the last hidden layer's output (pre-ReLU-grad)
   }
 
@@ -740,6 +738,15 @@ static void backward_and_update(MLPParams &p, AdamState &s, const ForwardCache &
     }
 
     dZ = dA_prev;
+  }
+
+  if (input_gradient) {
+    if (use_proj) *input_gradient = dZ * p.proj_W.t();
+    else if (interaction) {
+      *input_gradient = dZ;
+      input_gradient->each_col() %= 1.0 + c.raw_input * p.interaction_W;
+      *input_gradient += arma::sum(dZ % c.raw_input, 1) * p.interaction_W.t();
+    } else *input_gradient = dZ;
   }
 
   if (interaction) {
@@ -835,6 +842,15 @@ static double epoch_learning_rate(double lr, int epoch, int epochs,
 }
 
 // [[Rcpp::export]]
+Rcpp::IntegerVector densemlp_validation_rows(int n, double fraction) {
+  uvec rows = arma::conv_to<uvec>::from(arma::shuffle(arma::regspace(0, n - 1)));
+  int count = std::max(1, static_cast<int>(std::floor(n * fraction)));
+  Rcpp::IntegerVector out(count);
+  for (int i = 0; i < count; ++i) out[i] = rows[i] + 1;
+  return out;
+}
+
+// [[Rcpp::export]]
 List densemlp_train_cpp(const arma::mat &X, const arma::mat &Y,
                         Rcpp::IntegerVector hidden_units, int task, int output_dim,
                         int epochs, int batch_size, double lr,
@@ -848,7 +864,7 @@ List densemlp_train_cpp(const arma::mat &X, const arma::mat &Y,
                         const arma::mat &offset, Rcpp::List group_codes,
                         Rcpp::IntegerVector group_levels, arma::vec group_penalty,
                         Rcpp::IntegerVector valid_rows,
-                        const arma::vec &case_weights, double weight_decay) {
+                        const arma::vec &case_weights, double weight_decay, int shared_members = 1) {
   vec breaks = as<vec>(breaks_in);
   vec ghat_grid = as<vec>(ghat_grid_in);
   bool use_proj = input_projection > 0;
@@ -871,6 +887,20 @@ List densemlp_train_cpp(const arma::mat &X, const arma::mat &Y,
                                  use_proj ? p_in : (uword)0, n_levels);
   MLPParams ema_params = params;
   AdamState adam = init_adam(params);
+  cube heads(params.W.back().n_rows, p_out, shared_members);
+  mat biases(p_out, shared_members, arma::fill::zeros);
+  mat modulation(p_in, shared_members, arma::fill::ones);
+  cube head_m = heads, head_v = heads;
+  head_m.zeros(); head_v.zeros();
+  mat bias_m = biases, bias_v = biases;
+  for (int m = 0; m < shared_members; ++m) {
+    heads.slice(m) = m == 0 ? params.W.back() : arma::randn<mat>(arma::size(params.W.back())) / std::sqrt(double(heads.n_rows));
+    if (m > 0) modulation.col(m) += 0.25 * arma::randn<vec>(p_in);
+  }
+  cube ema_heads = heads, best_heads = heads;
+  mat ema_biases = biases, best_biases = biases;
+  mat ema_modulation = modulation, best_modulation = modulation;
+  mat mod_m(p_in, shared_members, arma::fill::zeros), mod_v = mod_m;
 
   arma::arma_rng::set_seed(seed + 1u);
 
@@ -943,38 +973,88 @@ List densemlp_train_cpp(const arma::mat &X, const arma::mat &Y,
       }
       double nb = (double)idx.n_elem;
 
-      ForwardCache cache;
-      forward_train(params, Xb, task, residual, gated, dropout_vec, interaction,
-                    batch_norm, use_proj, terms_b, cache, bn_a);
-      mat yhat = cache.A.back();
-      if (task == 3 && survival_loss == 1) {
-        mat grad_unused;
-        epoch_loss += brier_loss_and_grad(yhat, Yb, breaks, ghat_grid, grad_unused, wb, nb);
-      } else if (task == 3) {
-        vec grad_unused;
-        epoch_loss += cox_loss_and_grad(yhat.col(0), Yb.col(0), Yb.col(1), grad_unused, wb);
-      } else {
-        epoch_loss += task_loss(yhat, Yb, task, wb, nb);
+      for (int m = 0; m < shared_members; ++m) {
+        mat Xm = Xb;
+        if (shared_members > 1) {
+          Xm.each_row() %= modulation.col(m).t();
+          params.W.back() = heads.slice(m); params.B.back() = biases.col(m);
+          adam.mW.back() = head_m.slice(m); adam.vW.back() = head_v.slice(m);
+          adam.mB.back() = bias_m.col(m); adam.vB.back() = bias_v.col(m);
+        }
+        ForwardCache cache;
+        forward_train(params, Xm, task, residual, gated, dropout_vec, interaction,
+                      batch_norm, use_proj, terms_b, cache, bn_a);
+        mat yhat = cache.A.back();
+        if (task == 3 && survival_loss == 1) {
+          mat grad_unused;
+          epoch_loss += brier_loss_and_grad(yhat, Yb, breaks, ghat_grid, grad_unused, wb, nb);
+        } else if (task == 3) {
+          vec grad_unused;
+          epoch_loss += cox_loss_and_grad(yhat.col(0), Yb.col(0), Yb.col(1), grad_unused, wb);
+        } else {
+          epoch_loss += task_loss(yhat, Yb, task, wb, nb);
+        }
+        n_batches++;
+        mat input_gradient;
+        int head_step = shared_members > 1 ? adam.t / shared_members + 1 : 0;
+        backward_and_update(params, adam, cache, Yb, current_lr, task, residual, gated,
+                            dropout_vec, interaction, batch_norm, use_proj,
+                            survival_loss, breaks, ghat_grid, terms_b, group_penalty, wb,
+                            weight_decay, nullptr, head_step,
+                            shared_members > 1 ? &input_gradient : nullptr);
+        if (shared_members > 1) {
+          vec scale = modulation.col(m), first = mod_m.col(m), second = mod_v.col(m);
+          vec gradient = arma::sum(input_gradient % Xb, 0).t();
+          adam_step(scale, first, second, gradient, current_lr,
+                    1.0 - std::pow(0.9, head_step), 1.0 - std::pow(0.999, head_step));
+          modulation.col(m) = scale; mod_m.col(m) = first; mod_v.col(m) = second;
+          heads.slice(m) = params.W.back(); biases.col(m) = params.B.back();
+          head_m.slice(m) = adam.mW.back(); head_v.slice(m) = adam.vW.back();
+          bias_m.col(m) = adam.mB.back(); bias_v.col(m) = adam.vB.back();
+          if (ema_decay > 0.0) {
+            ema_modulation.col(m) = ema_decay * ema_modulation.col(m) +
+              (1.0 - ema_decay) * modulation.col(m);
+            ema_heads.slice(m) = ema_decay * ema_heads.slice(m) + (1.0 - ema_decay) * heads.slice(m);
+            ema_biases.col(m) = ema_decay * ema_biases.col(m) + (1.0 - ema_decay) * biases.col(m);
+          }
+        }
+        if (ema_decay > 0.0) update_ema(ema_params, params, ema_decay);
       }
-      n_batches++;
-      backward_and_update(params, adam, cache, Yb, current_lr, task, residual, gated,
-                          dropout_vec, interaction, batch_norm, use_proj,
-                          survival_loss, breaks, ghat_grid, terms_b, group_penalty, wb,
-                          weight_decay);
-      if (ema_decay > 0.0) update_ema(ema_params, params, ema_decay);
     }
 
     train_history[epoch] = epoch_loss / (double)n_batches;
 
     if (has_validation) {
       const MLPParams &eval_params = ema_decay > 0.0 ? ema_params : params;
-      double vloss = eval_loss(eval_params, X.rows(valid_idx), Y.rows(valid_idx), task,
-                               residual, gated, interaction, batch_norm, use_proj,
-                               survival_loss, breaks, ghat_grid, terms_valid, w_valid);
+      mat Xv = X.rows(valid_idx);
+      mat prediction;
+      if (shared_members == 1) {
+        prediction = forward_eval(eval_params, Xv, task, residual, gated, interaction,
+                                  batch_norm, use_proj, terms_valid);
+      } else {
+        MLPParams member = eval_params;
+        prediction.zeros(Xv.n_rows, p_out);
+        for (int m = 0; m < shared_members; ++m) {
+          mat Xm = Xv;
+          Xm.each_row() %= (ema_decay > 0.0 ? ema_modulation : modulation).col(m).t();
+          member.W.back() = (ema_decay > 0.0 ? ema_heads : heads).slice(m);
+          member.B.back() = (ema_decay > 0.0 ? ema_biases : biases).col(m);
+          prediction += forward_eval(member, Xm, task, residual, gated, interaction,
+                                     batch_norm, use_proj, terms_valid);
+        }
+        prediction /= shared_members;
+      }
+      double vloss = eval_prediction_loss(prediction, Y.rows(valid_idx), task, survival_loss,
+                                          breaks, ghat_grid, w_valid);
       valid_history[epoch] = vloss;
       if (vloss < best_loss - min_delta) {
         best_loss = vloss; best_epoch = epoch + 1; wait = 0;
         deep_copy(best_params, eval_params);
+        if (shared_members > 1) {
+          best_modulation = ema_decay > 0.0 ? ema_modulation : modulation;
+          best_heads = ema_decay > 0.0 ? ema_heads : heads;
+          best_biases = ema_decay > 0.0 ? ema_biases : biases;
+        }
         have_best = true;
       } else {
         wait++;
@@ -996,6 +1076,11 @@ List densemlp_train_cpp(const arma::mat &X, const arma::mat &Y,
     (ema_decay > 0.0 ? ema_params : params);
 
   List out = params_to_list(final_params);
+  if (shared_members > 1) {
+    out["shared_heads"] = have_best ? best_heads : (ema_decay > 0.0 ? ema_heads : heads);
+    out["shared_biases"] = have_best ? best_biases : (ema_decay > 0.0 ? ema_biases : biases);
+    out["shared_modulation"] = have_best ? best_modulation : (ema_decay > 0.0 ? ema_modulation : modulation);
+  }
   out["train_history"] = train_history[Rcpp::Range(0, epochs_run - 1)];
   out["valid_history"] = valid_history[Rcpp::Range(0, epochs_run - 1)];
   out["lr_history"] = lr_history[Rcpp::Range(0, epochs_run - 1)];
