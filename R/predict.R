@@ -4,18 +4,18 @@
 #' @param newdata New predictor data, in the same representation used to fit.
 #' @param type `"response"` (regression: unscaled prediction; binary:
 #'   predicted probability of the second factor level; count: predicted
-#'   mean; survival: a risk score, higher = riskier: the linear predictor
-#'   for `loss = "cox"`, and minus the restricted mean survival time up to
+#'   mean; survival: a risk score, higher = riskier: the network output
+#'   for `loss = "cox"`, `"rank"`, `"cindex"` and `"aft"`, and minus the restricted mean survival time up to
 #'   the last grid time (area under the predicted survival curve) for
-#'   `loss = "brier"`), `"class"`
+#'   `loss = "brier"` and `"survacc"`), `"class"`
 #'   (classification only: predicted factor label), `"prob"`
 #'   (classification only: a matrix of class probabilities), or
 #'   `"survival"` (survival only: a matrix of survival probabilities, one row
 #'   per subject and one column per time). For `loss = "cox"` the curve is
 #'   \eqn{S(t \mid x) = \exp\{-H_0(t) e^{\eta(x)}\}}, with the Breslow
 #'   estimate of \eqn{H_0} stored at fit time from the training risk scores.
-#'   For `loss = "brier"` it is the discrete-time step curve on the `n_bins`
-#'   grid. Ensembles average the members' curves.
+#'   For `loss = "brier"` and `"survacc"` it is the discrete-time step curve
+#'   on the `n_bins` grid. Not available for the other losses. Ensembles average the members' curves.
 #' @param offset Offset for `newdata`, in the same form as in [densemlp()].
 #'   `NULL` (default) uses zero. Supply it whenever the model was fitted
 #'   with an offset.
@@ -36,6 +36,9 @@ predict.densemlp <- function(object, newdata, type = c("response", "class", "pro
   if (identical(type, "survival") && object$task_code != 3L) {
     stop("`type = \"survival\"` is only defined for `task = \"survival\"`.", call. = FALSE)
   }
+  if (identical(type, "survival") && object$loss %in% c("rank", "cindex", "aft")) {
+    stop("`type = \"survival\"` is not available for `loss = \"", object$loss, "\"` (risk score only).", call. = FALSE)
+  }
   if (!is.null(object$members)) {
     if (object$task_code %in% c(0L, 4L)) {
       if (type != "response") stop("`type` must be \"response\" for regression and count.", call. = FALSE)
@@ -46,7 +49,7 @@ predict.densemlp <- function(object, newdata, type = c("response", "class", "pro
       if (type == "survival") {
         if (is.null(times)) {
           if (!identical(object$loss, "cox")) {
-            stop("A Brier-loss ensemble needs `times` (members may use different grids).", call. = FALSE)
+            stop("A discrete-time (Brier or SurvAcc loss) ensemble needs `times` (members may use different grids).", call. = FALSE)
           }
           times <- sort(unique(unlist(lapply(object$members, function(m) m$baseline$time))))
         }
@@ -133,7 +136,7 @@ predict.densemlp <- function(object, newdata, type = c("response", "class", "pro
   }
 
   if (object$task_code == 3L) {
-    if (identical(object$loss, "cox")) {
+    if (object$loss %in% c("cox", "rank", "cindex", "aft")) {
       if (type == "survival") {
         if (is.null(times)) times <- object$baseline$time
         surv <- densemlp_cox_survival(object$baseline, as.numeric(raw[, 1]), times)

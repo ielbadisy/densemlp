@@ -13,3 +13,7 @@ densemlp_gradcheck_cpp <- function(X, Y, hidden_units, task, weight_decay, seed,
     .Call(`_densemlp_densemlp_gradcheck_cpp`, X, Y, hidden_units, task, weight_decay, seed, eps)
 }
 
+densemlp_survloss_cpp <- function(Z, Y, w, survival_loss, breaks, ghat_grid) {
+    .Call(`_densemlp_densemlp_survloss_cpp`, Z, Y, w, survival_loss, breaks, ghat_grid)
+}
+

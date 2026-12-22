@@ -9,7 +9,7 @@ densemlp(
   x = NULL,
   y = NULL,
   task = c("auto", "regression", "binary", "multiclass", "survival", "count"),
-  loss = c("cox", "brier"),
+  loss = c("cox", "brier", "rank", "cindex", "aft", "survacc"),
   n_bins = 10L,
   hidden_units = c(32, 16),
   epochs = 100L,
@@ -62,11 +62,16 @@ otherwise one of \code{"regression"}, \code{"binary"}, \code{"multiclass"},
 inferred, so it must be requested).}
 
 \item{loss}{For \code{task = "survival"} only: \code{"cox"} (batch-wise Breslow-tie
-Cox partial likelihood, a single linear risk score) or \code{"brier"}
+Cox partial likelihood, a single linear risk score), \code{"brier"}
 (IPCW integrated Brier score over a discrete-time grid of \code{n_bins}
-hazard outputs; see the "Survival" section below). Ignored otherwise.}
+hazard outputs), \code{"rank"} (pairwise logistic ranking loss), \code{"cindex"}
+(sigmoid approximation of one minus Harrell's concordance index),
+\code{"aft"} (censored log-logistic accelerated failure time likelihood) or
+\code{"survacc"} (IPCW integrated SurvAcc, on the same grid as \code{"brier"});
+see the "Survival" section below. Ignored otherwise.}
 
-\item{n_bins}{For \verb{task = "survival", loss = "brier"} only: number of
+\item{n_bins}{For \code{task = "survival"} with \code{loss = "brier"} or
+\code{"survacc"} only: number of
 discrete-time bins (quantile cutpoints of the observed follow-up
 times).}
 
@@ -246,7 +251,7 @@ network and the \code{alpha_k} are the per-level intercepts (see
 }
 \section{Survival}{
 
-\code{task = "survival"} supports two losses, both trained batch-wise against
+\code{task = "survival"} supports six losses, all trained batch-wise against
 a \verb{(time, event)} outcome:
 \itemize{
 \item \code{loss = "cox"} (the default) trains a single linear risk score using a
@@ -274,15 +279,35 @@ term, per Graf's correction. The gradient is closed-form (no
 autodiff): a bin's survival probability depends on every hazard
 logit at or before it, so each bin's Brier-score gradient is
 distributed back across all of them.
+\item \code{loss = "rank"} averages \eqn{\log(1 + e^{\eta_j - \eta_i})} over the
+comparable pairs of the mini-batch (subject i has the event before the
+follow-up time of j), a convex upper bound of the pairs misordered by
+the risk score. \code{loss = "cindex"} averages
+\eqn{1 / (1 + e^{\eta_i - \eta_j})} over the same pairs, a smooth but
+non-convex version of one minus Harrell's concordance index. With case
+weights a pair counts \eqn{w_i w_j}. Use a large \code{batch_size}: a batch of
+n rows only compares pairs within the batch.
+\item \code{loss = "aft"} fits \eqn{\log T = \mu(x) + \sigma \epsilon} with
+logistic errors by censored maximum likelihood. Log times are first
+standardized by the location and scale of the model without covariates,
+and that scale is kept fixed. The risk score is minus the standardized
+location.
+\item \code{loss = "survacc"} replaces the squared error of \code{"brier"} by the
+spherical loss: with \eqn{r = \sqrt{S^2 + (1 - S)^2}}, a subject known
+to be event-free at a grid time contributes \eqn{1 - S / r} and a
+subject with an earlier event \eqn{1 - (1 - S) / r}, with the same
+censoring weights. The minimized loss is one minus the integrated
+SurvAcc, up to the normalization of the censoring weights.
 }
 
 \code{predict(fit, newdata, type = "response")} returns a risk score, higher =
-riskier, for either loss: the linear predictor for \code{"cox"}, and for
-\code{"brier"} minus the restricted mean survival time up to the last grid
+riskier, for every loss: the network output for \code{"cox"}, \code{"rank"},
+\code{"cindex"} and \code{"aft"}, and for \code{"brier"} and \code{"survacc"} minus the restricted mean survival time up to the last grid
 time, \eqn{-\sum_k S(t_{k-1})(t_k - t_{k-1})} with \eqn{S(t_0) = 1}
 (the area under the predicted step curve, in time units). With
-\code{loss = "brier"}, \code{type = "survival"} additionally returns the full
-\code{n_bins}-column survival-probability matrix. \code{\link[=densemlpmetrics]{densemlpmetrics()}} reports
+\code{loss = "brier"} or \code{"survacc"}, \code{type = "survival"} additionally returns
+the full \code{n_bins}-column survival-probability matrix; \code{"rank"},
+\code{"cindex"} and \code{"aft"} return the risk score only. \code{\link[=densemlpmetrics]{densemlpmetrics()}} reports
 Harrell's concordance index for \code{task = "survival"} regardless of loss.
 }
 

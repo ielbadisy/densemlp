@@ -21,18 +21,18 @@
 
 \item{type}{\code{"response"} (regression: unscaled prediction; binary:
 predicted probability of the second factor level; count: predicted
-mean; survival: a risk score, higher = riskier: the linear predictor
-for \code{loss = "cox"}, and minus the restricted mean survival time up to
+mean; survival: a risk score, higher = riskier: the network output
+for \code{loss = "cox"}, \code{"rank"}, \code{"cindex"} and \code{"aft"}, and minus the restricted mean survival time up to
 the last grid time (area under the predicted survival curve) for
-\code{loss = "brier"}), \code{"class"}
+\code{loss = "brier"} and \code{"survacc"}), \code{"class"}
 (classification only: predicted factor label), \code{"prob"}
 (classification only: a matrix of class probabilities), or
 \code{"survival"} (survival only: a matrix of survival probabilities, one row
 per subject and one column per time). For \code{loss = "cox"} the curve is
 \eqn{S(t \mid x) = \exp\{-H_0(t) e^{\eta(x)}\}}, with the Breslow
 estimate of \eqn{H_0} stored at fit time from the training risk scores.
-For \code{loss = "brier"} it is the discrete-time step curve on the \code{n_bins}
-grid. Ensembles average the members' curves.}
+For \code{loss = "brier"} and \code{"survacc"} it is the discrete-time step curve
+on the \code{n_bins} grid. Not available for the other losses. Ensembles average the members' curves.}
 
 \item{offset}{Offset for \code{newdata}, in the same form as in \code{\link[=densemlp]{densemlp()}}.
 \code{NULL} (default) uses zero. Supply it whenever the model was fitted

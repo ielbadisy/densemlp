@@ -19,10 +19,15 @@
 #'   `"survival"`, `"count"` (Poisson log-likelihood with a log link; never
 #'   inferred, so it must be requested).
 #' @param loss For `task = "survival"` only: `"cox"` (batch-wise Breslow-tie
-#'   Cox partial likelihood, a single linear risk score) or `"brier"`
+#'   Cox partial likelihood, a single linear risk score), `"brier"`
 #'   (IPCW integrated Brier score over a discrete-time grid of `n_bins`
-#'   hazard outputs; see the "Survival" section below). Ignored otherwise.
-#' @param n_bins For `task = "survival", loss = "brier"` only: number of
+#'   hazard outputs), `"rank"` (pairwise logistic ranking loss), `"cindex"`
+#'   (sigmoid approximation of one minus Harrell's concordance index),
+#'   `"aft"` (censored log-logistic accelerated failure time likelihood) or
+#'   `"survacc"` (IPCW integrated SurvAcc, on the same grid as `"brier"`);
+#'   see the "Survival" section below. Ignored otherwise.
+#' @param n_bins For `task = "survival"` with `loss = "brier"` or
+#'   `"survacc"` only: number of
 #'   discrete-time bins (quantile cutpoints of the observed follow-up
 #'   times).
 #' @param hidden_units Integer vector of hidden layer sizes. An empty vector
@@ -162,7 +167,7 @@
 #' [groupeffects()]).
 #'
 #' @section Survival:
-#' `task = "survival"` supports two losses, both trained batch-wise against
+#' `task = "survival"` supports six losses, all trained batch-wise against
 #' a `(time, event)` outcome:
 #' * `loss = "cox"` (the default) trains a single linear risk score using a
 #'   batch-wise Breslow-tie Cox partial log-likelihood -- the same
@@ -189,14 +194,34 @@
 #'   autodiff): a bin's survival probability depends on every hazard
 #'   logit at or before it, so each bin's Brier-score gradient is
 #'   distributed back across all of them.
+#' * `loss = "rank"` averages \eqn{\log(1 + e^{\eta_j - \eta_i})} over the
+#'   comparable pairs of the mini-batch (subject i has the event before the
+#'   follow-up time of j), a convex upper bound of the pairs misordered by
+#'   the risk score. `loss = "cindex"` averages
+#'   \eqn{1 / (1 + e^{\eta_i - \eta_j})} over the same pairs, a smooth but
+#'   non-convex version of one minus Harrell's concordance index. With case
+#'   weights a pair counts \eqn{w_i w_j}. Use a large `batch_size`: a batch of
+#'   n rows only compares pairs within the batch.
+#' * `loss = "aft"` fits \eqn{\log T = \mu(x) + \sigma \epsilon} with
+#'   logistic errors by censored maximum likelihood. Log times are first
+#'   standardized by the location and scale of the model without covariates,
+#'   and that scale is kept fixed. The risk score is minus the standardized
+#'   location.
+#' * `loss = "survacc"` replaces the squared error of `"brier"` by the
+#'   spherical loss: with \eqn{r = \sqrt{S^2 + (1 - S)^2}}, a subject known
+#'   to be event-free at a grid time contributes \eqn{1 - S / r} and a
+#'   subject with an earlier event \eqn{1 - (1 - S) / r}, with the same
+#'   censoring weights. The minimized loss is one minus the integrated
+#'   SurvAcc, up to the normalization of the censoring weights.
 #'
 #' `predict(fit, newdata, type = "response")` returns a risk score, higher =
-#' riskier, for either loss: the linear predictor for `"cox"`, and for
-#' `"brier"` minus the restricted mean survival time up to the last grid
+#' riskier, for every loss: the network output for `"cox"`, `"rank"`,
+#' `"cindex"` and `"aft"`, and for `"brier"` and `"survacc"` minus the restricted mean survival time up to the last grid
 #' time, \eqn{-\sum_k S(t_{k-1})(t_k - t_{k-1})} with \eqn{S(t_0) = 1}
 #' (the area under the predicted step curve, in time units). With
-#' `loss = "brier"`, `type = "survival"` additionally returns the full
-#' `n_bins`-column survival-probability matrix. [densemlpmetrics()] reports
+#' `loss = "brier"` or `"survacc"`, `type = "survival"` additionally returns
+#' the full `n_bins`-column survival-probability matrix; `"rank"`,
+#' `"cindex"` and `"aft"` return the risk score only. [densemlpmetrics()] reports
 #' Harrell's concordance index for `task = "survival"` regardless of loss.
 #'
 #' @return A `densemlp` object.
@@ -209,7 +234,7 @@
 #' @export
 densemlp <- function(x = NULL, y = NULL,
                      task = c("auto", "regression", "binary", "multiclass", "survival", "count"),
-                     loss = c("cox", "brier"), n_bins = 10L,
+                     loss = c("cox", "brier", "rank", "cindex", "aft", "survacc"), n_bins = 10L,
                      hidden_units = c(32, 16), epochs = 100L, batch_size = 32L,
                      lr = 1e-3, validation = 0.2, early_stopping = TRUE,
                      patience = 10L, min_delta = 0, min_epochs = max(10L, floor(epochs * 0.2)),
@@ -486,11 +511,12 @@ densemlp <- function(x = NULL, y = NULL,
     if (!all(time_event[, 2] %in% c(0, 1))) stop("Survival `event` must be coded 0 (censored) or 1 (event).", call. = FALSE)
     if (sum(time_event[, 2]) < 1) stop("Survival outcome must contain at least one event.", call. = FALSE)
 
-    if (identical(loss, "cox")) {
+    survival_loss_code <- c(cox = 0L, brier = 1L, rank = 2L, cindex = 3L, aft = 4L, survacc = 5L)[[loss]]
+    if (loss %in% c("cox", "rank", "cindex", "aft")) {
       ymat <- time_event
+      if (loss == "aft") ymat[, 1] <- densemlp_aft_logtime(time_event[, 1], time_event[, 2], weights)
       output_dim <- 1L
     } else {
-      survival_loss_code <- 1L
       breaks <- densemlp_time_grid(time_event[, 1], as.integer(n_bins), weights)
       output_dim <- length(breaks)
       km <- densemlp_censoring_km(time_event[, 1], time_event[, 2], breaks, weights)
