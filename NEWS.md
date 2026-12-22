@@ -1,6 +1,10 @@
 # densemlp 0.9.6
 
 * Four new survival losses in `densemlp()`: `loss = "rank"` (pairwise logistic loss over comparable pairs), `loss = "cindex"` (sigmoid approximation of one minus Harrell's concordance index), `loss = "aft"` (censored log-logistic accelerated failure time likelihood) and `loss = "survacc"` (IPCW integrated SurvAcc, the spherical score, on the discrete-time grid of `loss = "brier"`). All accept case `weights` (a pair counts the product of its two weights) and have closed-form gradients checked against finite differences. The default stays `loss = "cox"`.
+* `offset` and `groups` now work with `task = "survival"`, for every loss.
+* `tunedensemlp()` gains `...` for fixed `densemlp()` arguments (including the survival `loss`), and can tune `weight_decay`, `batch_norm`, `input_projection` and `group_penalty`.
+* `cvdensemlp()` gains `offset` and `groups`, split along with the folds.
+* A linear network (`hidden_units = integer(0)`) can now be used with `ensemble > 1` (it stopped with a `dropout` error).
 
 # densemlp 0.9.5
 

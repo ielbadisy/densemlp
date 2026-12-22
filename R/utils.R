@@ -65,8 +65,10 @@ densemlp_group_codes <- function(object, groups, n) {
 }
 
 # Validates an offset and returns it as an n x output_dim numeric matrix.
-densemlp_offset_matrix <- function(offset, n, output_dim) {
+densemlp_offset_matrix <- function(offset, n, output_dim, expand = FALSE) {
   offset <- as.matrix(offset)
+  # discrete-time survival heads: one value per row applies to every time bin
+  if (expand && ncol(offset) == 1L) offset <- offset[, rep(1L, output_dim), drop = FALSE]
   storage.mode(offset) <- "double"
   if (nrow(offset) != n) stop("`offset` must have one value (row) per observation.", call. = FALSE)
   if (ncol(offset) != output_dim) {
@@ -86,7 +88,8 @@ densemlp_offset_matrix <- function(offset, n, output_dim) {
 #' @param ... Unused.
 #' @return A named list with one entry per grouping factor: a named numeric
 #'   vector of intercepts (one per level), or for multiclass a matrix with
-#'   one row per level and one column per class. For an ensemble, the
+#'   one row per level and one column per class (per time bin for the survival
+#'   losses `"brier"` and `"survacc"`). For an ensemble, the
 #'   members' intercepts are averaged.
 #' @export
 groupeffects <- function(object, ...) {
@@ -112,7 +115,8 @@ groupeffects.densemlp <- function(object, ...) {
     if (ncol(w) == 1L) {
       stats::setNames(as.numeric(w), object$group_levels[[nm]])
     } else {
-      dimnames(w) <- list(object$group_levels[[nm]], object$levels)
+      cols <- if (object$task_code == 3L) sprintf("t=%.4g", object$survival_breaks) else object$levels
+      dimnames(w) <- list(object$group_levels[[nm]], cols)
       w
     }
   })

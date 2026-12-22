@@ -93,14 +93,18 @@
 #'   output before its activation), on the scale of the outcome for
 #'   regression and of the link otherwise (log for `"count"`, logit for
 #'   `"binary"`). A numeric vector with one value per row, or for
-#'   `"multiclass"` a matrix with one column per class. Not available for
-#'   `task = "survival"`.
+#'   `"multiclass"` a matrix with one column per class. For
+#'   `task = "survival"` it is added to the risk score (higher = riskier):
+#'   the log hazard for `loss = "cox"`, minus the standardized log time for
+#'   `"aft"`, and the hazard logit of every time bin for `"brier"` and
+#'   `"survacc"` (one value per row, or one column per bin).
 #' @param groups Optional grouping factor(s): a vector, or a list or
 #'   data.frame of vectors, each with one value per row. Every level of
 #'   every grouping factor gets its own learned intercept on the linear
-#'   predictor (one per class for multiclass), trained jointly with the
+#'   predictor (one per class for multiclass, one per time bin for the
+#'   survival losses `"brier"` and `"survacc"`), trained jointly with the
 #'   network. This gives fixed-effect style cluster or period intercepts,
-#'   as in panel data. Not available for `task = "survival"`.
+#'   as in panel data.
 #' @param group_penalty Non-negative ridge penalty on the group intercepts,
 #'   added to each mini-batch loss as `group_penalty` times the mean squared
 #'   intercept of each grouping factor. Either one value for all grouping
@@ -340,13 +344,11 @@ densemlp <- function(x = NULL, y = NULL,
       any(!is.finite(group_penalty)) || any(group_penalty < 0)) {
     stop("`group_penalty` must contain non-negative numbers.", call. = FALSE)
   }
-  if (identical(task, "survival") && (!is.null(offset) || !is.null(groups))) {
-    stop("`offset` and `groups` are not available for `task = \"survival\"`.", call. = FALSE)
-  }
   groups <- densemlp_as_groups(groups, NROW(y))
   if (length(group_penalty) != 1L && length(group_penalty) != length(groups)) {
     stop("`group_penalty` must have length 1 or one value per grouping factor.", call. = FALSE)
   }
+  if (length(hidden_units) == 0L) dropout <- 0
   if (!is.numeric(dropout) || length(dropout) < 1L || any(!is.finite(dropout)) ||
       any(dropout < 0) || any(dropout >= 1)) {
     stop("`dropout` must contain values in [0, 1).", call. = FALSE)
@@ -527,7 +529,7 @@ densemlp <- function(x = NULL, y = NULL,
 
   offset_mat <- matrix(numeric(), 0, 0)
   if (!is.null(offset)) {
-    offset_mat <- densemlp_offset_matrix(offset, nrow(xmat), output_dim)
+    offset_mat <- densemlp_offset_matrix(offset, nrow(xmat), output_dim, expand = task_code == 3L)
     if (task_code == 0L) offset_mat <- offset_mat / y_scale
   }
   group_codes <- lapply(groups, function(g) as.integer(g) - 1L)

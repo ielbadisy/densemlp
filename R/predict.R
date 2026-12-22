@@ -107,7 +107,7 @@ predict.densemlp <- function(object, newdata, type = c("response", "class", "pro
   output_dim <- ncol(object$weights[[length(object$weights)]])
   offset_mat <- matrix(numeric(), 0, 0)
   if (!is.null(offset)) {
-    offset_mat <- densemlp_offset_matrix(offset, n_new, output_dim)
+    offset_mat <- densemlp_offset_matrix(offset, n_new, output_dim, expand = object$task_code == 3L)
     if (object$task_code == 0L) offset_mat <- offset_mat / object$y_scale
   }
   group_weights <- if (is.null(object$group_weights)) list() else unname(object$group_weights)

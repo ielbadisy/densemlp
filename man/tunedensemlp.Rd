@@ -15,7 +15,8 @@ tunedensemlp(
   ncores = 1L,
   verbose = FALSE,
   refit = TRUE,
-  weights = NULL
+  weights = NULL,
+  ...
 )
 }
 \arguments{
@@ -28,10 +29,12 @@ tunedensemlp(
 \item{grid}{A named list of candidate values. Supported names:
 \code{hidden_units} (a list of integer vectors), \code{dropout} (a list of
 numeric vectors, recycled to \code{hidden_units} length), \code{residual},
-\code{gated}, \code{ema_decay}, \code{lr_schedule}, \code{epochs}, \code{batch_size}, \code{lr}.
+\code{gated}, \code{ema_decay}, \code{lr_schedule}, \code{epochs}, \code{batch_size}, \code{lr},
+\code{weight_decay}, \code{batch_norm}, \code{input_projection} (a list of integers or
+\code{NULL}) and \code{group_penalty} (a list).
 Any name omitted falls back to a single-value default. \code{interaction}
 is intentionally not tunable here: it is numerically unstable on
-small/wide data (see package NEWS) and is left at \code{FALSE}.}
+small/wide data (see package NEWS).}
 
 \item{validation}{Validation fraction used for every candidate fit.}
 
@@ -49,6 +52,12 @@ small/wide data (see package NEWS) and is left at \code{FALSE}.}
 \item{weights}{Optional non-negative case weights, one per row, passed to
 every \code{\link[=densemlp]{densemlp()}} fit; candidates are then ranked by the weighted
 validation loss.}
+
+\item{...}{Other \code{\link[=densemlp]{densemlp()}} arguments, held fixed for every candidate,
+for example the survival \code{loss}, \code{n_bins}, \code{offset}, \code{groups},
+\code{patience} or \code{interaction}. Losses are on different scales, so tune one
+loss per call. \code{ensemble} applies to the refit only: candidates are
+compared as single networks.}
 }
 \value{
 A list of class \code{densemlp_tuned} with \code{results} (one row per

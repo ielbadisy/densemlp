@@ -17,7 +17,8 @@ groupeffects(object, ...)
 \value{
 A named list with one entry per grouping factor: a named numeric
 vector of intercepts (one per level), or for multiclass a matrix with
-one row per level and one column per class. For an ensemble, the
+one row per level and one column per class (per time bin for the survival
+losses \code{"brier"} and \code{"survacc"}). For an ensemble, the
 members' intercepts are averaged.
 }
 \description{

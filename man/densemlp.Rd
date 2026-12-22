@@ -162,15 +162,19 @@ the first positional argument -- \code{densemlp(y ~ ., df)},
 output before its activation), on the scale of the outcome for
 regression and of the link otherwise (log for \code{"count"}, logit for
 \code{"binary"}). A numeric vector with one value per row, or for
-\code{"multiclass"} a matrix with one column per class. Not available for
-\code{task = "survival"}.}
+\code{"multiclass"} a matrix with one column per class. For
+\code{task = "survival"} it is added to the risk score (higher = riskier):
+the log hazard for \code{loss = "cox"}, minus the standardized log time for
+\code{"aft"}, and the hazard logit of every time bin for \code{"brier"} and
+\code{"survacc"} (one value per row, or one column per bin).}
 
 \item{groups}{Optional grouping factor(s): a vector, or a list or
 data.frame of vectors, each with one value per row. Every level of
 every grouping factor gets its own learned intercept on the linear
-predictor (one per class for multiclass), trained jointly with the
+predictor (one per class for multiclass, one per time bin for the
+survival losses \code{"brier"} and \code{"survacc"}), trained jointly with the
 network. This gives fixed-effect style cluster or period intercepts,
-as in panel data. Not available for \code{task = "survival"}.}
+as in panel data.}
 
 \item{group_penalty}{Non-negative ridge penalty on the group intercepts,
 added to each mini-batch loss as \code{group_penalty} times the mean squared

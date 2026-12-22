@@ -11,10 +11,12 @@
 #' @param grid A named list of candidate values. Supported names:
 #'   `hidden_units` (a list of integer vectors), `dropout` (a list of
 #'   numeric vectors, recycled to `hidden_units` length), `residual`,
-#'   `gated`, `ema_decay`, `lr_schedule`, `epochs`, `batch_size`, `lr`.
+#'   `gated`, `ema_decay`, `lr_schedule`, `epochs`, `batch_size`, `lr`,
+#'   `weight_decay`, `batch_norm`, `input_projection` (a list of integers or
+#'   `NULL`) and `group_penalty` (a list).
 #'   Any name omitted falls back to a single-value default. `interaction`
 #'   is intentionally not tunable here: it is numerically unstable on
-#'   small/wide data (see package NEWS) and is left at `FALSE`.
+#'   small/wide data (see package NEWS).
 #' @param validation Validation fraction used for every candidate fit.
 #' @param seed Base random seed.
 #' @param repeats Number of repeated seeds per candidate.
@@ -25,6 +27,11 @@
 #' @param weights Optional non-negative case weights, one per row, passed to
 #'   every [densemlp()] fit; candidates are then ranked by the weighted
 #'   validation loss.
+#' @param ... Other [densemlp()] arguments, held fixed for every candidate,
+#'   for example the survival `loss`, `n_bins`, `offset`, `groups`,
+#'   `patience` or `interaction`. Losses are on different scales, so tune one
+#'   loss per call. `ensemble` applies to the refit only: candidates are
+#'   compared as single networks.
 #'
 #' @return A list of class `densemlp_tuned` with `results` (one row per
 #'   candidate, ranked best first by mean validation loss), `best_config`,
@@ -41,94 +48,69 @@
 #' @export
 tunedensemlp <- function(x, y, task = c("auto", "regression", "binary", "multiclass", "survival", "count"),
                        grid = NULL, validation = 0.2, seed = 1L, repeats = 3L,
-                       ncores = 1L, verbose = FALSE, refit = TRUE, weights = NULL) {
+                       ncores = 1L, verbose = FALSE, refit = TRUE, weights = NULL, ...) {
   task <- match.arg(task)
   repeats <- as.integer(repeats)
   if (length(repeats) != 1L || is.na(repeats) || repeats < 1L) {
     stop("`repeats` must be a positive integer.", call. = FALSE)
   }
 
-  grid_defaults <- list(
-    hidden_units = list(c(32, 16)),
-    dropout = list(0),
-    residual = FALSE,
-    gated = FALSE,
-    ema_decay = 0,
-    lr_schedule = "none",
-    epochs = 100L,
-    batch_size = 32L,
-    lr = 1e-3
+  # list-valued entries hold one vector (or NULL) per candidate value
+  defaults <- list(
+    hidden_units = list(c(32, 16)), dropout = list(0), residual = FALSE, gated = FALSE,
+    ema_decay = 0, lr_schedule = "none", epochs = 100L, batch_size = 32L, lr = 1e-3,
+    weight_decay = 0, batch_norm = TRUE, input_projection = list(NULL), group_penalty = list(0)
   )
+  listed <- names(defaults)[vapply(defaults, is.list, logical(1))]
+  fixed <- list(...)
+  for (nm in intersect(names(fixed), names(defaults))) {
+    defaults[[nm]] <- if (nm %in% listed) list(fixed[[nm]]) else fixed[[nm]]
+  }
+  fixed <- fixed[setdiff(names(fixed), names(defaults))]
   if (!is.null(grid)) {
     if (is.null(names(grid)) || any(names(grid) == "")) {
       stop("`grid` must be a named list.", call. = FALSE)
     }
-    unknown <- setdiff(names(grid), names(grid_defaults))
+    unknown <- setdiff(names(grid), names(defaults))
     if (length(unknown) > 0L) {
       stop(sprintf("Unsupported `grid` name(s): %s.", paste(unknown, collapse = ", ")), call. = FALSE)
     }
-    for (nm in names(grid)) grid_defaults[[nm]] <- grid[[nm]]
+    for (nm in names(grid)) defaults[[nm]] <- grid[[nm]]
   }
-  grid_full <- grid_defaults
 
-  candidates <- expand.grid(
-    residual = grid_full$residual, gated = grid_full$gated,
-    ema_decay = grid_full$ema_decay, lr_schedule = grid_full$lr_schedule,
-    epochs = grid_full$epochs, batch_size = grid_full$batch_size, lr = grid_full$lr,
-    hidden_index = seq_along(grid_full$hidden_units),
-    dropout_index = seq_along(grid_full$dropout),
-    KEEP.OUT.ATTRS = FALSE, stringsAsFactors = FALSE
-  )
+  index <- expand.grid(lapply(defaults, seq_along), KEEP.OUT.ATTRS = FALSE)
+  config <- function(i) stats::setNames(lapply(names(defaults), function(nm) defaults[[nm]][[index[i, nm]]]), names(defaults))
+  label <- function(v) if (length(v) == 1L) v else paste(v, collapse = "-")
+  fit_one <- function(cfg, seed, fixed) {
+    do.call(function(...) densemlp(x = x, y = y, task = task, validation = validation, seed = seed,
+                                   verbose = FALSE, weights = weights, ...), c(cfg, fixed))
+  }
+  # candidates are single networks: an ensemble has no validation loss of its own
+  single <- fixed[setdiff(names(fixed), c("ensemble", "ensemble_bootstrap"))]
 
   fit_candidate <- function(i) {
-    candidate <- candidates[i, , drop = FALSE]
-    hidden_units <- grid_full$hidden_units[[candidate$hidden_index]]
-    dropout <- grid_full$dropout[[candidate$dropout_index]]
+    cfg <- config(i)
     rep_scores <- vapply(seq_len(repeats), function(rep_idx) {
-      fit <- densemlp(
-        x = x, y = y, task = task, hidden_units = hidden_units, dropout = dropout,
-        residual = candidate$residual, gated = candidate$gated,
-        ema_decay = candidate$ema_decay, lr_schedule = candidate$lr_schedule,
-        epochs = candidate$epochs, batch_size = candidate$batch_size, lr = candidate$lr,
-        validation = validation, seed = seed + (i - 1L) * repeats + rep_idx - 1L, verbose = FALSE,
-        weights = weights
-      )
+      fit <- fit_one(cfg, seed + (i - 1L) * repeats + rep_idx - 1L, single)
       fit$valid_history[fit$best_epoch]
     }, numeric(1))
-
     if (isTRUE(verbose)) {
       message(sprintf("Candidate %d/%d: valid_loss = %.4f (+/- %.4f)",
-                       i, nrow(candidates), mean(rep_scores), stats::sd(rep_scores)))
+                       i, nrow(index), mean(rep_scores), stats::sd(rep_scores)))
     }
-    data.frame(
-      hidden_units = paste(hidden_units, collapse = "-"),
-      dropout = paste(dropout, collapse = "-"),
-      residual = candidate$residual, gated = candidate$gated,
-      ema_decay = candidate$ema_decay, lr_schedule = candidate$lr_schedule,
-      epochs = candidate$epochs, batch_size = candidate$batch_size, lr = candidate$lr,
-      score = mean(rep_scores), score_sd = stats::sd(rep_scores), repeats = repeats,
-      stringsAsFactors = FALSE
-    )
+    lab <- lapply(cfg, label)
+    lab[listed] <- lapply(cfg[listed], function(v) if (is.null(v)) "none" else paste(v, collapse = "-"))
+    data.frame(lab, score = mean(rep_scores), score_sd = stats::sd(rep_scores), repeats = repeats,
+               stringsAsFactors = FALSE)
   }
 
-  results <- densemlp_parallel_lapply(seq_len(nrow(candidates)), fit_candidate, ncores)
+  results <- densemlp_parallel_lapply(seq_len(nrow(index)), fit_candidate, ncores)
   results_df <- do.call(rbind, results)
-  results_df <- results_df[order(results_df$score), , drop = FALSE]
+  ord <- order(results_df$score)
+  results_df <- results_df[ord, , drop = FALSE]
   rownames(results_df) <- NULL
   best_row <- results_df[1, , drop = FALSE]
-
-  best_fit <- NULL
-  if (isTRUE(refit)) {
-    best_fit <- densemlp(
-      x = x, y = y, task = task,
-      hidden_units = as.integer(strsplit(best_row$hidden_units, "-", fixed = TRUE)[[1L]]),
-      dropout = as.numeric(strsplit(best_row$dropout, "-", fixed = TRUE)[[1L]]),
-      residual = best_row$residual, gated = best_row$gated,
-      ema_decay = best_row$ema_decay, lr_schedule = best_row$lr_schedule,
-      epochs = best_row$epochs, batch_size = best_row$batch_size, lr = best_row$lr,
-      validation = validation, seed = seed, verbose = FALSE, weights = weights
-    )
-  }
+  best_fit <- if (isTRUE(refit)) fit_one(config(ord[1L]), seed, fixed) else NULL
 
   structure(
     list(results = results_df, best_config = best_row, best_fit = best_fit, metric = "valid_loss"),

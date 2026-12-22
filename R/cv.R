@@ -17,6 +17,8 @@
 #'   is fitted with its training rows' weights (see [densemlp()]) and scored
 #'   with weighted metrics on its held-out rows (see [densemlpmetrics()]),
 #'   which gives importance-weighted cross-validation under covariate shift.
+#' @param offset,groups Optional offset and grouping factor(s), one value per
+#'   row (see [densemlp()]), split along with the folds.
 #' @param ... Additional arguments passed to [densemlp()] for every fold (e.g.
 #'   `hidden_units`, `epochs`, `lr`).
 #'
@@ -31,7 +33,7 @@
 #' @export
 cvdensemlp <- function(x, y, task = c("auto", "regression", "binary", "multiclass", "survival", "count"),
                      folds = 5L, seed = 1L, ncores = 1L, verbose = FALSE,
-                     weights = NULL, ...) {
+                     weights = NULL, offset = NULL, groups = NULL, ...) {
   task <- match.arg(task)
   folds <- as.integer(folds)
   if (length(folds) != 1L || is.na(folds) || folds < 2L) {
@@ -51,22 +53,27 @@ cvdensemlp <- function(x, y, task = c("auto", "regression", "binary", "multiclas
   set.seed(seed)
   fold_id <- sample(rep_len(seq_len(folds), n))
 
+  groups <- densemlp_as_groups(groups, n)
+  sub_off <- function(i) if (is.null(offset)) NULL else as.matrix(offset)[i, , drop = FALSE]
+  sub_grp <- function(i) if (is.null(groups)) NULL else lapply(groups, `[`, i)
+
   fit_fold <- function(k) {
     test_idx <- which(fold_id == k)
     train_idx <- which(fold_id != k)
     fit <- densemlp(
       x = x[train_idx, , drop = FALSE], y = densemlp_index_outcome(y, train_idx), task = task,
       seed = seed + k, verbose = FALSE,
-      weights = if (is.null(weights)) NULL else weights[train_idx], ...
+      weights = if (is.null(weights)) NULL else weights[train_idx],
+      offset = sub_off(train_idx), groups = sub_grp(train_idx), ...
     )
     truth <- densemlp_index_outcome(y, test_idx)
     newdata <- x[test_idx, , drop = FALSE]
     if (fit$task %in% c("regression", "survival", "count")) {
-      estimate <- stats::predict(fit, newdata, type = "response")
+      estimate <- stats::predict(fit, newdata, type = "response", offset = sub_off(test_idx), groups = sub_grp(test_idx))
       prob <- NULL
     } else {
-      estimate <- stats::predict(fit, newdata, type = "class")
-      prob <- stats::predict(fit, newdata, type = "prob")
+      estimate <- stats::predict(fit, newdata, type = "class", offset = sub_off(test_idx), groups = sub_grp(test_idx))
+      prob <- stats::predict(fit, newdata, type = "prob", offset = sub_off(test_idx), groups = sub_grp(test_idx))
     }
     metrics <- densemlpmetrics(truth, estimate, fit$task, prob,
                                 weights = if (is.null(weights)) NULL else weights[test_idx])
