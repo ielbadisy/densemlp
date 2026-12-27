@@ -102,12 +102,10 @@ test_that("multiclass takes a matrix offset and per-class group intercepts", {
   expect_error(densemlp(x, y, task = "multiclass", offset = rep(0, n)), "column")
 })
 
-test_that("survival rejects offset and groups; ensembles pass them through", {
+test_that("ensembles pass offset and groups through", {
   set.seed(7)
   n <- 200
   x <- data.frame(a = rnorm(n))
-  tt <- cbind(time = rexp(n), event = rbinom(n, 1, 0.7))
-  expect_error(densemlp(x, tt, task = "survival", groups = rep(1:2, n / 2)), "survival")
   y <- x$a + rep(c(-1, 1), n / 2)
   ens <- densemlp(x, y, groups = list(id = rep(1:2, n / 2)), ensemble = 2,
                   hidden_units = 4, epochs = 20, seed = 7)

@@ -118,12 +118,29 @@ BEGIN_RCPP
     return rcpp_result_gen;
 END_RCPP
 }
+// densemlp_survloss_cpp
+List densemlp_survloss_cpp(const arma::mat& Z, const arma::mat& Y, const arma::vec& w, int survival_loss, const arma::vec& breaks, const arma::vec& ghat_grid);
+RcppExport SEXP _densemlp_densemlp_survloss_cpp(SEXP ZSEXP, SEXP YSEXP, SEXP wSEXP, SEXP survival_lossSEXP, SEXP breaksSEXP, SEXP ghat_gridSEXP) {
+BEGIN_RCPP
+    Rcpp::RObject rcpp_result_gen;
+    Rcpp::RNGScope rcpp_rngScope_gen;
+    Rcpp::traits::input_parameter< const arma::mat& >::type Z(ZSEXP);
+    Rcpp::traits::input_parameter< const arma::mat& >::type Y(YSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type w(wSEXP);
+    Rcpp::traits::input_parameter< int >::type survival_loss(survival_lossSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type breaks(breaksSEXP);
+    Rcpp::traits::input_parameter< const arma::vec& >::type ghat_grid(ghat_gridSEXP);
+    rcpp_result_gen = Rcpp::wrap(densemlp_survloss_cpp(Z, Y, w, survival_loss, breaks, ghat_grid));
+    return rcpp_result_gen;
+END_RCPP
+}
 
 static const R_CallMethodDef CallEntries[] = {
     {"_densemlp_densemlp_validation_rows", (DL_FUNC) &_densemlp_densemlp_validation_rows, 2},
     {"_densemlp_densemlp_train_cpp", (DL_FUNC) &_densemlp_densemlp_train_cpp, 34},
     {"_densemlp_densemlp_predict_cpp", (DL_FUNC) &_densemlp_densemlp_predict_cpp, 24},
     {"_densemlp_densemlp_gradcheck_cpp", (DL_FUNC) &_densemlp_densemlp_gradcheck_cpp, 7},
+    {"_densemlp_densemlp_survloss_cpp", (DL_FUNC) &_densemlp_densemlp_survloss_cpp, 6},
     {NULL, NULL, 0}
 };
 

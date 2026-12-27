@@ -19,10 +19,15 @@
 #'   `"survival"`, `"count"` (Poisson log-likelihood with a log link; never
 #'   inferred, so it must be requested).
 #' @param loss For `task = "survival"` only: `"cox"` (batch-wise Breslow-tie
-#'   Cox partial likelihood, a single linear risk score) or `"brier"`
+#'   Cox partial likelihood, a single linear risk score), `"brier"`
 #'   (IPCW integrated Brier score over a discrete-time grid of `n_bins`
-#'   hazard outputs; see the "Survival" section below). Ignored otherwise.
-#' @param n_bins For `task = "survival", loss = "brier"` only: number of
+#'   hazard outputs), `"rank"` (pairwise logistic ranking loss), `"cindex"`
+#'   (sigmoid approximation of one minus Harrell's concordance index),
+#'   `"aft"` (censored log-logistic accelerated failure time likelihood) or
+#'   `"survacc"` (IPCW integrated SurvAcc, on the same grid as `"brier"`);
+#'   see the "Survival" section below. Ignored otherwise.
+#' @param n_bins For `task = "survival"` with `loss = "brier"` or
+#'   `"survacc"` only: number of
 #'   discrete-time bins (quantile cutpoints of the observed follow-up
 #'   times).
 #' @param hidden_units Integer vector of hidden layer sizes. An empty vector
@@ -88,14 +93,18 @@
 #'   output before its activation), on the scale of the outcome for
 #'   regression and of the link otherwise (log for `"count"`, logit for
 #'   `"binary"`). A numeric vector with one value per row, or for
-#'   `"multiclass"` a matrix with one column per class. Not available for
-#'   `task = "survival"`.
+#'   `"multiclass"` a matrix with one column per class. For
+#'   `task = "survival"` it is added to the risk score (higher = riskier):
+#'   the log hazard for `loss = "cox"`, minus the standardized log time for
+#'   `"aft"`, and the hazard logit of every time bin for `"brier"` and
+#'   `"survacc"` (one value per row, or one column per bin).
 #' @param groups Optional grouping factor(s): a vector, or a list or
 #'   data.frame of vectors, each with one value per row. Every level of
 #'   every grouping factor gets its own learned intercept on the linear
-#'   predictor (one per class for multiclass), trained jointly with the
+#'   predictor (one per class for multiclass, one per time bin for the
+#'   survival losses `"brier"` and `"survacc"`), trained jointly with the
 #'   network. This gives fixed-effect style cluster or period intercepts,
-#'   as in panel data. Not available for `task = "survival"`.
+#'   as in panel data.
 #' @param group_penalty Non-negative ridge penalty on the group intercepts,
 #'   added to each mini-batch loss as `group_penalty` times the mean squared
 #'   intercept of each grouping factor. Either one value for all grouping
@@ -169,7 +178,7 @@
 #' [groupeffects()]).
 #'
 #' @section Survival:
-#' `task = "survival"` supports two losses, both trained batch-wise against
+#' `task = "survival"` supports six losses, all trained batch-wise against
 #' a `(time, event)` outcome:
 #' * `loss = "cox"` (the default) trains a single linear risk score using a
 #'   batch-wise Breslow-tie Cox partial log-likelihood -- the same
@@ -196,14 +205,34 @@
 #'   autodiff): a bin's survival probability depends on every hazard
 #'   logit at or before it, so each bin's Brier-score gradient is
 #'   distributed back across all of them.
+#' * `loss = "rank"` averages \eqn{\log(1 + e^{\eta_j - \eta_i})} over the
+#'   comparable pairs of the mini-batch (subject i has the event before the
+#'   follow-up time of j), a convex upper bound of the pairs misordered by
+#'   the risk score. `loss = "cindex"` averages
+#'   \eqn{1 / (1 + e^{\eta_i - \eta_j})} over the same pairs, a smooth but
+#'   non-convex version of one minus Harrell's concordance index. With case
+#'   weights a pair counts \eqn{w_i w_j}. Use a large `batch_size`: a batch of
+#'   n rows only compares pairs within the batch.
+#' * `loss = "aft"` fits \eqn{\log T = \mu(x) + \sigma \epsilon} with
+#'   logistic errors by censored maximum likelihood. Log times are first
+#'   standardized by the location and scale of the model without covariates,
+#'   and that scale is kept fixed. The risk score is minus the standardized
+#'   location.
+#' * `loss = "survacc"` replaces the squared error of `"brier"` by the
+#'   spherical loss: with \eqn{r = \sqrt{S^2 + (1 - S)^2}}, a subject known
+#'   to be event-free at a grid time contributes \eqn{1 - S / r} and a
+#'   subject with an earlier event \eqn{1 - (1 - S) / r}, with the same
+#'   censoring weights. The minimized loss is one minus the integrated
+#'   SurvAcc, up to the normalization of the censoring weights.
 #'
 #' `predict(fit, newdata, type = "response")` returns a risk score, higher =
-#' riskier, for either loss: the linear predictor for `"cox"`, and for
-#' `"brier"` minus the restricted mean survival time up to the last grid
+#' riskier, for every loss: the network output for `"cox"`, `"rank"`,
+#' `"cindex"` and `"aft"`, and for `"brier"` and `"survacc"` minus the restricted mean survival time up to the last grid
 #' time, \eqn{-\sum_k S(t_{k-1})(t_k - t_{k-1})} with \eqn{S(t_0) = 1}
 #' (the area under the predicted step curve, in time units). With
-#' `loss = "brier"`, `type = "survival"` additionally returns the full
-#' `n_bins`-column survival-probability matrix. [densemlpmetrics()] reports
+#' `loss = "brier"` or `"survacc"`, `type = "survival"` additionally returns
+#' the full `n_bins`-column survival-probability matrix; `"rank"`,
+#' `"cindex"` and `"aft"` return the risk score only. [densemlpmetrics()] reports
 #' Harrell's concordance index for `task = "survival"` regardless of loss.
 #'
 #' @return A `densemlp` object.
@@ -216,7 +245,7 @@
 #' @export
 densemlp <- function(x = NULL, y = NULL,
                      task = c("auto", "regression", "binary", "multiclass", "survival", "count"),
-                     loss = c("cox", "brier"), n_bins = 10L,
+                     loss = c("cox", "brier", "rank", "cindex", "aft", "survacc"), n_bins = 10L,
                      hidden_units = c(32, 16), epochs = 100L, batch_size = 32L,
                      lr = 1e-3, validation = 0.2, early_stopping = TRUE,
                      patience = 10L, min_delta = 0, min_epochs = max(10L, floor(epochs * 0.2)),
@@ -330,13 +359,11 @@ densemlp <- function(x = NULL, y = NULL,
       any(!is.finite(group_penalty)) || any(group_penalty < 0)) {
     stop("`group_penalty` must contain non-negative numbers.", call. = FALSE)
   }
-  if (identical(task, "survival") && (!is.null(offset) || !is.null(groups))) {
-    stop("`offset` and `groups` are not available for `task = \"survival\"`.", call. = FALSE)
-  }
   groups <- densemlp_as_groups(groups, NROW(y))
   if (length(group_penalty) != 1L && length(group_penalty) != length(groups)) {
     stop("`group_penalty` must have length 1 or one value per grouping factor.", call. = FALSE)
   }
+  if (length(hidden_units) == 0L) dropout <- 0
   if (!is.numeric(dropout) || length(dropout) < 1L || any(!is.finite(dropout)) ||
       any(dropout < 0) || any(dropout >= 1)) {
     stop("`dropout` must contain values in [0, 1).", call. = FALSE)
@@ -527,11 +554,12 @@ densemlp <- function(x = NULL, y = NULL,
     if (!all(time_event[, 2] %in% c(0, 1))) stop("Survival `event` must be coded 0 (censored) or 1 (event).", call. = FALSE)
     if (sum(time_event[, 2]) < 1) stop("Survival outcome must contain at least one event.", call. = FALSE)
 
-    if (identical(loss, "cox")) {
+    survival_loss_code <- c(cox = 0L, brier = 1L, rank = 2L, cindex = 3L, aft = 4L, survacc = 5L)[[loss]]
+    if (loss %in% c("cox", "rank", "cindex", "aft")) {
       ymat <- time_event
+      if (loss == "aft") ymat[, 1] <- densemlp_aft_logtime(time_event[, 1], time_event[, 2], weights, train_rows)
       output_dim <- 1L
     } else {
-      survival_loss_code <- 1L
       breaks <- densemlp_time_grid(time_event[train_rows, 1], as.integer(n_bins), train_weights)
       output_dim <- length(breaks)
       km <- densemlp_censoring_km(time_event[train_rows, 1], time_event[train_rows, 2],
@@ -543,7 +571,7 @@ densemlp <- function(x = NULL, y = NULL,
 
   offset_mat <- matrix(numeric(), 0, 0)
   if (!is.null(offset)) {
-    offset_mat <- densemlp_offset_matrix(offset, nrow(xmat), output_dim)
+    offset_mat <- densemlp_offset_matrix(offset, nrow(xmat), output_dim, expand = task_code == 3L)
     if (task_code == 0L) offset_mat <- offset_mat / y_scale
   }
   group_codes <- lapply(groups, function(g) as.integer(g) - 1L)

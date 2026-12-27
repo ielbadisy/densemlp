@@ -399,6 +399,45 @@ static double cox_loss_and_grad_weighted(const vec &eta, const vec &time, const 
   return loss / total;
 }
 
+// Losses on a single risk score, selected by survival_loss:
+//   2 rank   : sum w_i w_j log(1 + exp(d_ij)) / sum w_i w_j, d_ij = eta_j - eta_i
+//   3 cindex : sum w_i w_j sigmoid(d_ij) / sum w_i w_j (smooth 1 - Harrell C)
+//              both over comparable pairs: i has the event and time_i < time_j,
+//              or time_i == time_j with j censored
+//   4 aft    : censored log-logistic likelihood of z = y + eta, y the
+//              standardized log time (so eta = minus the location, higher = riskier)
+static double score_loss_and_grad(const vec &eta, const vec &time, const vec &event, vec &grad_eta,
+                                  const vec &w, int loss_code) {
+  uword n = eta.n_elem;
+  grad_eta = arma::zeros(n);
+  double loss = 0.0, total = 0.0;
+  auto softplus = [](double d) { return std::max(d, 0.0) + std::log1p(std::exp(-std::fabs(d))); };
+  for (uword i = 0; i < n; ++i) {
+    double wi = w.is_empty() ? 1.0 : w[i];
+    if (loss_code == 4) {
+      double z = time[i] + eta[i], p = 1.0 / (1.0 + std::exp(-z));
+      loss += wi * (event[i] == 1.0 ? 2.0 * softplus(z) - z : softplus(z));
+      grad_eta[i] = wi * (event[i] == 1.0 ? 2.0 * p - 1.0 : p);
+      total += wi;
+      continue;
+    }
+    if (event[i] != 1.0) continue;
+    for (uword j = 0; j < n; ++j) {
+      if (!(time[i] < time[j] || (time[i] == time[j] && event[j] == 0.0))) continue;
+      double a = w.is_empty() ? 1.0 : wi * w[j];
+      double d = eta[j] - eta[i], p = 1.0 / (1.0 + std::exp(-d));
+      double g = a * (loss_code == 2 ? p : p * (1.0 - p));
+      loss += a * (loss_code == 2 ? softplus(d) : p);
+      grad_eta[j] += g;
+      grad_eta[i] -= g;
+      total += a;
+    }
+  }
+  if (!(total > 0.0)) return 0.0;
+  grad_eta /= total;
+  return loss / total;
+}
+
 // IPCW (Graf et al.) integrated Brier score and its gradient with respect
 // to the K per-bin hazard logits Z, for a discrete-time survival head:
 //   h_k = sigmoid(Z_k)            per-bin conditional hazard
@@ -418,9 +457,13 @@ static double cox_loss_and_grad_weighted(const vec &eta, const vec &time, const 
 // term depends on S_k, which depends on every h_m for m <= k, so
 //   dS_k/dZ_m = -S_k * h_m   (m <= k, 0 otherwise)
 // and dLoss/dZ_m accumulates that contribution across every k >= m.
+// `spherical` replaces the squared error by the spherical loss of SurvAcc,
+// with r = sqrt(S^2 + (1-S)^2): 1 - (1-S)/r for an event, 1 - S/r for a
+// survivor; their derivatives in S are the Brier ones divided by 2 r^3.
 static double brier_loss_and_grad(const mat &Z, const mat &Y, const vec &breaks,
                                   const vec &ghat_grid, mat &grad_Z,
-                                  const vec &cw = vec(), double denom = 0.0) {
+                                  const vec &cw = vec(), double denom = 0.0,
+                                  bool spherical = false) {
   uword n = Z.n_rows, K = Z.n_cols;
   // Case weights multiply each row's IPCW term; `denom` replaces n (the
   // training loop passes the batch size with weights of mean one, the
@@ -447,16 +490,18 @@ static double brier_loss_and_grad(const mat &Z, const mat &Y, const vec &breaks,
     vec A(n, fill::zeros); // dBS_k/dS_k per observation
     for (uword i = 0; i < n; ++i) {
       double Ski = S(i, k);
+      double r = std::sqrt(Ski * Ski + (1.0 - Ski) * (1.0 - Ski));
+      double slope = spherical ? 0.5 / (r * r * r) : 1.0;
       if (time(i) <= breaks(k) && event(i) == 1.0) {
         double w = 1.0 / std::max(ghat_time(i), eps);
         if (weighted) w *= cw(i);
-        bs_k += w * Ski * Ski;
-        A(i) = 2.0 * w * Ski;
+        bs_k += w * (spherical ? 1.0 - (1.0 - Ski) / r : Ski * Ski);
+        A(i) = 2.0 * w * Ski * slope;
       } else if (time(i) > breaks(k)) {
         double w = 1.0 / std::max(ghat_grid(k), eps);
         if (weighted) w *= cw(i);
-        bs_k += w * (1.0 - Ski) * (1.0 - Ski);
-        A(i) = -2.0 * w * (1.0 - Ski);
+        bs_k += w * (spherical ? 1.0 - Ski / r : (1.0 - Ski) * (1.0 - Ski));
+        A(i) = -2.0 * w * (1.0 - Ski) * slope;
       }
     }
     total_loss += bs_k / dn;
@@ -512,12 +557,13 @@ static double eval_prediction_loss(const mat &yhat, const mat &Y, int task,
                                    const vec &ghat_grid, const vec &w) {
   double denom = w.is_empty() ? 0.0 : arma::accu(w);
   if (task == 3) {
-    if (survival_loss == 1) {
+    if (survival_loss == 1 || survival_loss == 5) {
       mat grad_unused;
-      return brier_loss_and_grad(yhat, Y, breaks, ghat_grid, grad_unused, w, denom);
+      return brier_loss_and_grad(yhat, Y, breaks, ghat_grid, grad_unused, w, denom, survival_loss == 5);
     }
     vec grad_unused;
-    return cox_loss_and_grad(yhat.col(0), Y.col(0), Y.col(1), grad_unused, w);
+    if (survival_loss >= 2) return score_loss_and_grad(yhat.col(0), Y.col(0), Y.col(1), grad_unused, w, survival_loss);
+    else return cox_loss_and_grad(yhat.col(0), Y.col(0), Y.col(1), grad_unused, w);
   }
   return task_loss(yhat, Y, task, w, denom);
 }
@@ -609,11 +655,12 @@ static void backward_and_update(MLPParams &p, AdamState &s, const ForwardCache &
   double bc2 = 1.0 - std::pow(0.999, s.t);
 
   mat dZ;
-  if (task == 3 && survival_loss == 1) {
-    brier_loss_and_grad(c.A.back(), Y, breaks, ghat_grid, dZ, wb, nb);
+  if (task == 3 && (survival_loss == 1 || survival_loss == 5)) {
+    brier_loss_and_grad(c.A.back(), Y, breaks, ghat_grid, dZ, wb, nb, survival_loss == 5);
   } else if (task == 3) {
     vec grad_eta;
-    cox_loss_and_grad(c.A.back().col(0), Y.col(0), Y.col(1), grad_eta, wb);
+    if (survival_loss >= 2) score_loss_and_grad(c.A.back().col(0), Y.col(0), Y.col(1), grad_eta, wb, survival_loss);
+    else cox_loss_and_grad(c.A.back().col(0), Y.col(0), Y.col(1), grad_eta, wb);
     dZ = grad_eta;
   } else {
     dZ = (c.A.back() - Y) / nb; // output layer gradient (shared simplification)
@@ -985,12 +1032,14 @@ List densemlp_train_cpp(const arma::mat &X, const arma::mat &Y,
         forward_train(params, Xm, task, residual, gated, dropout_vec, interaction,
                       batch_norm, use_proj, terms_b, cache, bn_a);
         mat yhat = cache.A.back();
-        if (task == 3 && survival_loss == 1) {
+        if (task == 3 && (survival_loss == 1 || survival_loss == 5)) {
           mat grad_unused;
-          epoch_loss += brier_loss_and_grad(yhat, Yb, breaks, ghat_grid, grad_unused, wb, nb);
+          epoch_loss += brier_loss_and_grad(yhat, Yb, breaks, ghat_grid, grad_unused, wb, nb,
+                                            survival_loss == 5);
         } else if (task == 3) {
           vec grad_unused;
-          epoch_loss += cox_loss_and_grad(yhat.col(0), Yb.col(0), Yb.col(1), grad_unused, wb);
+          if (survival_loss >= 2) epoch_loss += score_loss_and_grad(yhat.col(0), Yb.col(0), Yb.col(1), grad_unused, wb, survival_loss);
+          else epoch_loss += cox_loss_and_grad(yhat.col(0), Yb.col(0), Yb.col(1), grad_unused, wb);
         } else {
           epoch_loss += task_loss(yhat, Yb, task, wb, nb);
         }
@@ -1184,4 +1233,21 @@ List densemlp_gradcheck_cpp(const arma::mat &X, const arma::mat &Y,
   }
   return List::create(Named("analytic") = wrap(analytic),
                       Named("numeric") = wrap(numeric));
+}
+
+// Survival loss and its gradient in the network output Z (testing only).
+// [[Rcpp::export]]
+List densemlp_survloss_cpp(const arma::mat &Z, const arma::mat &Y, const arma::vec &w, int survival_loss,
+                           const arma::vec &breaks, const arma::vec &ghat_grid) {
+  mat G;
+  double loss;
+  if (survival_loss == 1 || survival_loss == 5) {
+    loss = brier_loss_and_grad(Z, Y, breaks, ghat_grid, G, w, arma::accu(w), survival_loss == 5);
+  } else {
+    vec g;
+    if (survival_loss >= 2) loss = score_loss_and_grad(Z.col(0), Y.col(0), Y.col(1), g, w, survival_loss);
+    else loss = cox_loss_and_grad(Z.col(0), Y.col(0), Y.col(1), g, w);
+    G = g;
+  }
+  return List::create(Named("loss") = loss, Named("grad") = G);
 }

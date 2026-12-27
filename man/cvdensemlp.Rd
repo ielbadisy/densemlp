@@ -13,6 +13,8 @@ cvdensemlp(
   ncores = 1L,
   verbose = FALSE,
   weights = NULL,
+  offset = NULL,
+  groups = NULL,
   ...
 )
 }
@@ -38,6 +40,9 @@ cvdensemlp(
 is fitted with its training rows' weights (see \code{\link[=densemlp]{densemlp()}}) and scored
 with weighted metrics on its held-out rows (see \code{\link[=densemlpmetrics]{densemlpmetrics()}}),
 which gives importance-weighted cross-validation under covariate shift.}
+
+\item{offset, groups}{Optional offset and grouping factor(s), one value per
+row (see \code{\link[=densemlp]{densemlp()}}), split along with the folds.}
 
 \item{...}{Additional arguments passed to \code{\link[=densemlp]{densemlp()}} for every fold (e.g.
 \code{hidden_units}, \code{epochs}, \code{lr}).}
