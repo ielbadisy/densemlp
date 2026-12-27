@@ -13,7 +13,7 @@ knitr::opts_chunk$set(
 )
 ```
 
-# densemlp
+# densemlp <img src="man/figures/logo.png" align="right" height="139" alt="densemlp hex logo: a fern frond" />
 
 [![CRAN status](https://www.r-pkg.org/badges/version/densemlp)](https://CRAN.R-project.org/package=densemlp)
 

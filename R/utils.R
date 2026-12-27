@@ -143,14 +143,15 @@ densemlp_cox_survival <- function(baseline, lp, times) {
   exp(-outer(exp(lp - baseline$center), H))
 }
 
-# log times centred and scaled by the censored log-logistic model without covariates
-densemlp_aft_logtime <- function(time, event, weights = NULL) {
+# log times centred and scaled by the censored log-logistic model without covariates, fitted on `rows`
+# only (the training rows), so that validation outcomes do not leak into the scaling
+densemlp_aft_logtime <- function(time, event, weights = NULL, rows = seq_along(time)) {
   y <- log(time)
   w <- if (is.null(weights)) rep(1, length(y)) else weights
   nll <- function(p) {
-    z <- (y - p[1]) / exp(p[2])
-    sum(w * ((1 + event) * log1p(exp(-abs(z))) + (1 + event) * pmax(z, 0) - event * (z - p[2])))
+    z <- (y[rows] - p[1]) / exp(p[2]); d <- event[rows]
+    sum(w[rows] * ((1 + d) * log1p(exp(-abs(z))) + (1 + d) * pmax(z, 0) - d * (z - p[2])))
   }
-  p <- stats::optim(c(mean(y), log(stats::sd(y))), nll, method = "BFGS", control = list(reltol = 1e-12))$par
+  p <- stats::optim(c(mean(y[rows]), log(stats::sd(y[rows]))), nll, method = "BFGS", control = list(reltol = 1e-12))$par
   (y - p[1]) / exp(p[2])
 }

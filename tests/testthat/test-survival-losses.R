@@ -58,3 +58,18 @@ test_that("a linear aft fit agrees with survreg and every loss ranks held-out su
     if (l %in% c("rank", "cindex", "aft")) expect_error(predict(f, x[-i, ], type = "survival"), "risk score only")
   }
 })
+
+test_that("aft scaling uses the training rows only", {
+  i <- 1:30; a <- densemlp_aft_logtime(tt, ev, w, i)
+  expect_equal(a[i], densemlp_aft_logtime(tt[i], ev[i], w[i]), tolerance = 1e-8)
+  expect_equal(densemlp_aft_logtime(replace(tt, 31:40, 500), ev, w, i)[i], a[i])
+})
+
+test_that("every survival loss trains with shared members", {
+  set.seed(3); m <- 400; x <- data.frame(a = rnorm(m), b = rnorm(m)); e <- rexp(m, exp(x$a)); u <- rexp(m, 0.3)
+  y <- cbind(pmin(e, u), as.integer(e <= u))
+  for (l in names(CODE)) {
+    f <- densemlp(x, y, task = "survival", loss = l, epochs = 40, batch_size = 128L, lr = 5e-3, shared_members = 3L)
+    expect_gt(concordance_index(y[, 1], y[, 2], predict(f, x)), 0.7, label = l)
+  }
+})

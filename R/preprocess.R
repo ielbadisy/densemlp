@@ -48,7 +48,7 @@ densemlp_time_grid <- function(time, n_bins, w = NULL) {
 # (last drop at or before the query time; 1 for times before the first
 # observed censoring). With case weights `w`, at-risk and censoring counts
 # are weighted sums.
-densemlp_censoring_km <- function(time, event, breaks, w = NULL) {
+densemlp_censoring_km <- function(time, event, breaks, w = NULL, query_time = time) {
   ord <- order(time)
   t_sorted <- time[ord]
   cens_sorted <- 1 - event[ord]
@@ -78,7 +78,7 @@ densemlp_censoring_km <- function(time, event, breaks, w = NULL) {
   }
   list(
     grid = eval_at(breaks),
-    at_time = eval_at(time)
+    at_time = eval_at(query_time)
   )
 }
 
@@ -102,7 +102,7 @@ densemlp_weighted_moments <- function(values, w) {
   list(center = center, scale = sqrt(sum(w * (values - center)^2) / denom))
 }
 
-densemlp_train_blueprint <- function(x, w = NULL) {
+densemlp_train_blueprint <- function(x, w = NULL, numeric_bins = 0L, missing_indicators = FALSE) {
   x <- as.data.frame(x, stringsAsFactors = FALSE)
   for (nm in names(x)) {
     if (is.character(x[[nm]])) x[[nm]] <- factor(x[[nm]])
@@ -125,7 +125,12 @@ densemlp_train_blueprint <- function(x, w = NULL) {
       scale <- moments$scale
     }
     if (!is.finite(scale) || scale == 0) scale <- 1
-    numeric_info[[nm]] <- list(impute = impute, center = center, scale = scale)
+    observed <- values[!is.na(x[[nm]])]
+    knots <- if (numeric_bins > 0L && length(observed)) {
+      unique(stats::quantile(observed, seq(0, 1, length.out = numeric_bins + 1), names = FALSE))
+    }
+    numeric_info[[nm]] <- list(impute = impute, center = center, scale = scale, knots = knots,
+                               has_missing = anyNA(x[[nm]]))
   }
 
   categorical_info <- list()
@@ -133,7 +138,8 @@ densemlp_train_blueprint <- function(x, w = NULL) {
     categorical_info[[nm]] <- list(levels = levels(x[[nm]]))
   }
 
-  list(feature_names = names(x), types = types, numeric = numeric_info, categorical = categorical_info)
+  list(feature_names = names(x), types = types, numeric = numeric_info, categorical = categorical_info,
+       missing_indicators = missing_indicators)
 }
 
 densemlp_apply_blueprint <- function(blueprint, new_data) {
@@ -164,7 +170,20 @@ densemlp_apply_blueprint <- function(blueprint, new_data) {
   for (i in seq_along(blueprint$feature_names)) {
     nm <- blueprint$feature_names[i]
     if (identical(blueprint$types[[nm]], "numeric")) {
-      column_blocks[[i]] <- matrix(processed[[nm]], nrow = n, ncol = 1L)
+      info <- blueprint$numeric[[nm]]
+      block <- matrix(processed[[nm]], nrow = n, ncol = 1L)
+      if (length(info$knots) > 1L) {
+        values <- as.numeric(new_data[[nm]])
+        values[is.na(values)] <- info$impute
+        lower <- utils::head(info$knots, -1L)
+        block <- outer(values, lower, "-")
+        block <- sweep(block, 2L, diff(info$knots), "/")
+        block[] <- pmax(0, pmin(1, block))
+      }
+      if (isTRUE(blueprint$missing_indicators) && isTRUE(info$has_missing)) {
+        block <- cbind(block, is.na(new_data[[nm]]))
+      }
+      column_blocks[[i]] <- block
     } else {
       levels_nm <- blueprint$categorical[[nm]]$levels
       onehot <- matrix(0, nrow = n, ncol = length(levels_nm))
